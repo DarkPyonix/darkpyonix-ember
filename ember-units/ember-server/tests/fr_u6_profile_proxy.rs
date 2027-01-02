@@ -12,7 +12,7 @@ use ember_server::accounts::Accounts;
 use ember_server::agents::scripted::ScriptedAdapter;
 use ember_server::agents::{antigravity, codex, AgentAdapter, AgentKind, AgentRun, Detected, StartRequest};
 use ember_server::events::AgentEvent;
-use ember_server::members::{create_member_session, MemberDef, ProxySpec, PLACEHOLDER_KEY};
+use ember_server::members::PLACEHOLDER_KEY;
 use ember_server::projects::ProjectPatch;
 use ember_server::session::{NewSession, Sessions};
 use ember_server::store::Store;
@@ -62,7 +62,6 @@ fn fx(agent: AgentKind) -> Fx {
     let sessions = Sessions::new(store.clone(), vec![Arc::new(fake) as Arc<dyn AgentAdapter>]);
     let accounts = Accounts::with_secrets(store.clone(), &dir.path().join("accounts"), SecretBox::ephemeral()).unwrap();
     accounts.install(&sessions);
-    ember_server::members::install(&sessions);
     Fx { _dir: dir, store, sessions, accounts, starts, agent }
 }
 
@@ -202,14 +201,7 @@ async fn fr_l17_a_session_follows_the_profile_that_holds_its_account() {
     let overrides = [("claude-code".to_string(), Some(serde_json::json!(b)))].into_iter().collect();
     let patch = ProjectPatch { profile_overrides: Some(Some(overrides)), ..Default::default() };
     f.store.patch_project("acme", &patch).unwrap();
-    let def = MemberDef { harness: "claude code".into(), account: None, pipeline: true, proxy: None };
-    let member = create_member_session(&f.sessions, &def, |_| f.new_session()).unwrap();
-    assert_eq!(var(&f.start(&member.id).await, "ANTHROPIC_BASE_URL"), Some(PROXY), "the project's override");
-
-    let own = ProxySpec { endpoint: "http://127.0.0.1:7777".into(), key_env: None };
-    let def = MemberDef { proxy: Some(own), ..def };
-    let member = create_member_session(&f.sessions, &def, |_| f.new_session()).unwrap();
-    assert_eq!(var(&f.start(&member.id).await, "ANTHROPIC_BASE_URL"), Some("http://127.0.0.1:7777"), "the member's own");
+    assert_eq!(var(&f.start(&f.session(None)).await, "ANTHROPIC_BASE_URL"), Some(PROXY), "the project's override");
 }
 
 #[tokio::test]

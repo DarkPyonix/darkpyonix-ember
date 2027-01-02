@@ -10,7 +10,7 @@
 //!
 //! Team routes for agents (FR-T7, token = the caller; see [`super::team`]):
 //! - `GET    /api/a2a/team` → `TeamView` or `null`
-//! - `POST   /api/a2a/team/members` `{name, prompt, agent?, account?, computer?, title?}` →
+//! - `POST   /api/a2a/team/members` `{name, prompt, agent?, profile?, computer?, title?}` →
 //!   `201 {team_id, member, message}` (leader only; the first spawn makes the caller leader)
 //! - `DELETE /api/a2a/team/members/{name-or-session}` → `Member` (leader only)
 //! - `GET    /api/a2a/team/tasks` → `[Task]`

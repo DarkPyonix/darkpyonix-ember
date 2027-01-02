@@ -70,7 +70,7 @@ hardware and interactive vendor sign-ins:
 ```
 Main server (Computer A: ember-server + ember-shim + ember-a2a + ember-exec)
  ├── Leader session ("lead", Claude Code, account: cc-acct-1, computer: local)
- │     └── runs `ember-a2a team spawn worker-b --agent codex --account <cx-acct-2> --computer <comp-b> "..."`
+ │     └── runs `ember-a2a team spawn worker-b --agent codex --computer <comp-b> "..."`
  └── Teammate session ("worker-b", Codex, account: cx-acct-2, computer: comp-b)
        ├── Process runs on Main server under `ember-shim`, with `CODEX_HOME=<data>/accounts/<cx-acct-2>`
        ├── API egress (`HTTPS_PROXY`) tunnels through `comp-b`'s `/egress` (`FR-X6`)
@@ -88,11 +88,10 @@ service (FR-X9i). No node URL or node token is in any agent's environment.
 - All agent processes and shims (`ember-shim`) live on the main server (`INTENT.md` D3, `FR-S8`),
   and `ember-a2a` talks to the main server over loopback (`EMBER_URL`, `EMBER_RUNTIME_TOKEN`).
 - A teammate runs under its harness's profile (`INTENT.md` D30): the project's override, else the
-  account router. `--account` pins one account and is kept for verification runs like this one,
-  which must prove the two accounts are apart (FR-T7 (a)).
-- When the leader passes `--account <account-id>` and `--computer <computer-id>` to
-  `ember-a2a team spawn`:
-  1. `Sessions::create_with_account` binds the teammate session to `<account-id>` (`FR-U1`/`FR-U2`),
+  account router. This run must prove that the two accounts are apart, so the project names the
+  Codex account as its override (section 3, step 5).
+- When the leader passes `--computer <computer-id>` to `ember-a2a team spawn`:
+  1. `Sessions::create` binds the teammate session to the project's account (`FR-L17`, `FR-U2`),
      injecting `CLAUDE_CONFIG_DIR` or `CODEX_HOME` at process start.
   2. `a2a.set_computer_setter` (`ember-units/ember-server/src/main.rs`) calls
      `Computers::switch(&sessions, &session_id, &computer_id)` (`FR-X3`), placing the teammate's
@@ -190,12 +189,15 @@ Record the leader session's `id` as `LEAD_ID`.
 
 ### Step 5: Instruct the leader to spawn a teammate on `COMP_B` and `$CX_ACCT`
 
-Send the leader a prompt that spawns `worker` on `--agent codex --account $CX_ACCT --computer $COMP_B`,
-creates a task, and waits for the teammate's mail:
+The project names the Codex account, so every new Codex session of it runs there (`FR-L17`). Then
+send the leader a prompt that spawns `worker` on `--agent codex --computer $COMP_B`, creates a task,
+and waits for the teammate's mail:
 
 ```sh
+curl -sS -X PATCH -H @"$HDR" -H 'content-type: application/json' \
+  -d "{\"profile_overrides\":{\"codex\":\"$CX_ACCT\"}}" "$BASE/api/projects/team-verify"
 curl -sS -X POST -H @"$HDR" -H 'content-type: application/json' \
-  -d "{\"text\":\"Use ember-a2a via Bash to: (1) add a task 'Check hostname on computer B' with 'ember-a2a task add', (2) spawn a teammate named worker with 'ember-a2a team spawn worker --agent codex --account $CX_ACCT --computer $COMP_B -- Check uname -n and hostname, update task 1 to done, and send the hostname to lead with ember-a2a mail send lead <hostname>'. Stop after spawning.\"}" \
+  -d "{\"text\":\"Use ember-a2a via Bash to: (1) add a task 'Check hostname on computer B' with 'ember-a2a task add', (2) spawn a teammate named worker with 'ember-a2a team spawn worker --agent codex --computer $COMP_B -- Check uname -n and hostname, update task 1 to done, and send the hostname to lead with ember-a2a mail send lead <hostname>'. Stop after spawning.\"}" \
   "$BASE/api/sessions/$LEAD_ID/messages"
 ```
 

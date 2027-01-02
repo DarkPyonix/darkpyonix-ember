@@ -18,7 +18,7 @@ use ember_server::agents::antigravity::{
 };
 use ember_server::agents::{AgentAdapter, AgentKind, StartRequest};
 use ember_server::events::{AgentEvent, TurnOutcome};
-use ember_server::members::{proxy_env, ProxySpec};
+use ember_server::members::proxy_env;
 use tokio::sync::mpsc;
 
 fn agy_bin() -> std::ffi::OsString {
@@ -63,8 +63,7 @@ fn fake_upstream() -> (u16, Seen) {
 
 #[test]
 fn fr_u6_agy_member_env_names_the_gemini_base_url_and_key() {
-    let p = ProxySpec { endpoint: "http://127.0.0.1:9000".into(), key_env: Some("K".into()) };
-    let env = proxy_env(AgentKind::Antigravity, &p, |k| (k == "K").then(|| "member-key".into())).unwrap();
+    let env = proxy_env(AgentKind::Antigravity, "http://127.0.0.1:9000", Some("member-key".into())).unwrap();
     assert!(env.iter().any(|(k, v)| k == PROXY_BASE_ENV && v == "http://127.0.0.1:9000"));
     assert!(env.iter().any(|(k, v)| k == PROXY_KEY_ENV && v == "member-key"));
     assert!(env.iter().any(|(k, v)| k == PROXY_ALT_KEY_ENV && v == "member-key"));
@@ -80,8 +79,7 @@ fn fr_u6_agy_turn_goes_to_the_member_proxy_endpoint() {
     let (port, seen) = fake_upstream();
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
-    let p = ProxySpec { endpoint: format!("http://127.0.0.1:{port}"), key_env: Some("K".into()) };
-    let env = proxy_env(AgentKind::Antigravity, &p, |_| Some("member-key-146".into())).unwrap();
+    let env = proxy_env(AgentKind::Antigravity, &format!("http://127.0.0.1:{port}"), Some("member-key-146".into())).unwrap();
     let mut cmd = Command::new(agy_bin());
     // Set an ambient `GOOGLE_API_KEY` first, then apply `env` (as `spawn_agent` does), proving
     // `proxy_env` overrides any server-side `GOOGLE_API_KEY`.
@@ -133,7 +131,6 @@ async fn fr_u6_agy_adapter_routes_turn_through_member_proxy_with_hooks_and_versi
         let _ = axum::serve(listener, app).await;
     });
 
-    let p = ProxySpec { endpoint: format!("http://127.0.0.1:{port}"), key_env: Some("K".into()) };
     // Start with an ambient `GOOGLE_API_KEY` before `proxy_env` entries so `AntigravityAdapter`
     // proves the member key wins through the full adapter path (`check_version`, `check_hook`, and
     // `spawn_agent`).
@@ -143,10 +140,7 @@ async fn fr_u6_agy_adapter_routes_turn_through_member_proxy_with_hooks_and_versi
         ("NO_PROXY".into(), "127.0.0.1,localhost".into()),
     ];
     env.extend(
-        proxy_env(AgentKind::Antigravity, &p, |k| {
-            (k == "K").then(|| "member-adapter-key-146".into())
-        })
-        .unwrap(),
+        proxy_env(AgentKind::Antigravity, &format!("http://127.0.0.1:{port}"), Some("member-adapter-key-146".into())).unwrap(),
     );
 
     let adapter = AntigravityAdapter::new(agy_bin(), dir.path().join("agy"), broker);

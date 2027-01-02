@@ -262,7 +262,7 @@ routine form and project settings. It lists the modes the chosen harness support
 
 Bypass is drawn in `c-red` on `c-red-soft`, so it is never chosen by accident. When the model
 chip changes harness, the mode chip moves to that harness and falls back to its default if the
-mode is unsupported. Which modes each harness supports is [provisional] until verified against
+mode is unsupported. Which modes each harness supports waits for #1426's tests against
 each CLI (D31).
 
 ### 4.5 Profiles in pickers

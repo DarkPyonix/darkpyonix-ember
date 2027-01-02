@@ -148,7 +148,7 @@ pub(crate) fn validate(conn: &Connection, body: &ProfileBody) -> Result<(), Stri
         if without_userinfo(p) != *p {
             return Err("proxy must not contain a user name or password".into());
         }
-        crate::members::proxy_env_with(agent, p, None).map_err(|e| e.to_string())?;
+        crate::members::proxy_env(agent, p, None).map_err(|e| e.to_string())?;
     }
     Ok(())
 }

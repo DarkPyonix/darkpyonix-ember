@@ -1834,18 +1834,21 @@ fn RoutineRow(
     let row_border = if selected { p.ink } else { p.line };
     let row_alpha = if routine_enabled { 1.0 } else { 0.6 };
 
-    // The row is named by its routine directly on the painted box (`NamedClickable`,
-    // compose-rust#831); the switch inside keeps its own handler.
+    // The row is named by its routine directly on the painted box (compose-rust#831); the switch
+    // inside keeps its own handler. `.rt:hover` turns the border grey and lays nothing over it.
     let row_label = routine_name.clone();
-    NamedClickable(
-        &row_label,
+    super::components::ClickableAs(
         Modifier::new()
+            .label(&row_label)
+            .role(compose_rust::ui::Role::Button)
+            .click_action(true)
             .fill_max_width()
             .height(103.0)
             .background(paint(p.surface))
             .border(1.0, paint(row_border))
             .squircle(CORNER_MD)
             .alpha(row_alpha),
+        super::components::Press::Card,
         Alignment::TopStart,
         move || on_open(open_id.clone()),
         move || {

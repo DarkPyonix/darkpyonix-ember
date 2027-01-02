@@ -1,26 +1,18 @@
-//! Team member definition (SPEC FR-A9, FR-U1, FR-U6; INTENT D18).
+//! What a team member takes (SPEC FR-A9, FR-U6; INTENT D30): a harness, and nothing of its own.
+//! The accounts, their switching and the model proxy are the harness's profile's
+//! (`crate::accounts::profiles`), or the account its project names (FR-L26).
 //!
-//! A member is defined by a harness plus exactly one account choice: a fixed account id, or the
-//! automatic account-switching pipeline (the account router, FR-U3). Optionally a model proxy
-//! path (opencodex style) sits on top: the harness is pointed at a proxy endpoint so it runs a
-//! model from another source. Claude Code (`ANTHROPIC_BASE_URL`), Codex (a custom model provider set by `-c`, see
+//! A model proxy (opencodex style) points the harness at another endpoint, so it runs a model from
+//! another source. Claude Code (`ANTHROPIC_BASE_URL`), Codex (a custom model provider set by `-c`, see
 //! `agents::codex::proxy_config_args`) and Antigravity (`agy`: `GOOGLE_GEMINI_BASE_URL` plus `GEMINI_API_KEY`, with
-//! `modelProvider: "gemini"` set by the adapter) support the proxy path today; the other harnesses are rejected with an
+//! `modelProvider: "gemini"` set by the adapter) support it today; the other harnesses are rejected with an
 //! error rather than guessed at, because their proxy behaviour is not verified (AGENTS.md rule 4).
-//!
-//! The proxy server itself is not part of Ember; the member only names its endpoint. The
-//! endpoint is stored per session; the key is never stored, it is read from the server
-//! environment variable the member names, so it stays out of transcripts and the database
-//! (FR-U5).
-
-use rusqlite::{params, OptionalExtension};
-use serde::Deserialize;
+//! The proxy server itself is not part of Ember.
 
 use crate::agents::AgentKind;
-use crate::session::{NewSession, SessionError, Sessions};
-use crate::store::{SessionRecord, Store};
 
-/// Store migration (appended to `store::MIGRATIONS`): the proxy endpoint of a session.
+/// Store migration (appended to `store::MIGRATIONS`): the proxy endpoint of one session.
+/// [`DROP_MIGRATION`] removes it.
 pub const MIGRATION: &str = "
 CREATE TABLE session_proxy (
     session_id  TEXT PRIMARY KEY,
@@ -29,57 +21,20 @@ CREATE TABLE session_proxy (
 );
 ";
 
+/// Store migration: no member has a proxy of its own (D30). A session that had one follows its
+/// profile from its next start.
+pub const DROP_MIGRATION: &str = "DROP TABLE session_proxy;";
+
 /// Placeholder credential when the proxy needs none, so the harness still starts.
 pub const PLACEHOLDER_KEY: &str = "ember-proxy";
 
+/// Why a proxy cannot be used.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
-pub enum MemberError {
+pub enum ProxyError {
     #[error("{0}")]
     Invalid(String),
     #[error("{0}")]
     Unsupported(String),
-}
-
-/// A model proxy path.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct ProxySpec {
-    /// Base URL of the proxy (`http://` or `https://`).
-    pub endpoint: String,
-    /// Name of a server environment variable holding the proxy key. The key itself is never
-    /// part of the definition.
-    #[serde(default)]
-    pub key_env: Option<String>,
-}
-
-/// How a member picks its account.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AccountChoice {
-    Fixed(String),
-    Pipeline,
-}
-
-/// What a client sends to define a member.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct MemberDef {
-    /// `claude-code` (`claude code`, `claude`), `codex`, `agy` (`antigravity`), or an ACP agent
-    /// name.
-    pub harness: String,
-    /// A fixed account id.
-    #[serde(default)]
-    pub account: Option<String>,
-    /// Use the automatic account-switching pipeline.
-    #[serde(default)]
-    pub pipeline: bool,
-    #[serde(default)]
-    pub proxy: Option<ProxySpec>,
-}
-
-/// A validated definition.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResolvedMember {
-    pub agent: AgentKind,
-    pub account: AccountChoice,
-    pub proxy: Option<ProxySpec>,
 }
 
 /// Map a harness label to an agent.
@@ -92,52 +47,13 @@ pub fn parse_harness(s: &str) -> Option<AgentKind> {
     }
 }
 
-impl MemberDef {
-    pub fn resolve(&self) -> Result<ResolvedMember, MemberError> {
-        let agent = parse_harness(&self.harness)
-            .ok_or_else(|| MemberError::Invalid(format!("unknown harness {:?}", self.harness)))?;
-        let account = self.account.as_deref().map(str::trim).filter(|a| !a.is_empty());
-        let account = match (account, self.pipeline) {
-            (Some(_), true) => {
-                return Err(MemberError::Invalid(
-                    "choose either a fixed account or the switching pipeline, not both".into(),
-                ))
-            }
-            (None, false) => {
-                return Err(MemberError::Invalid(
-                    "choose an account: a fixed account id or the switching pipeline".into(),
-                ))
-            }
-            (Some(id), false) => AccountChoice::Fixed(id.to_string()),
-            (None, true) => AccountChoice::Pipeline,
-        };
-        if let Some(p) = &self.proxy {
-            proxy_env(agent, p, |_| None)?;
-        }
-        Ok(ResolvedMember { agent, account, proxy: self.proxy.clone() })
-    }
-}
-
-/// The environment that points `agent` at a member's own proxy. `lookup` reads the key variable.
-pub fn proxy_env(
-    agent: AgentKind,
-    proxy: &ProxySpec,
-    lookup: impl Fn(&str) -> Option<String>,
-) -> Result<Vec<(String, String)>, MemberError> {
-    proxy_env_with(agent, &proxy.endpoint, proxy.key_env.as_deref().and_then(lookup))
-}
-
 /// The environment that points `agent` at the proxy at `endpoint`, with `key` when it needs one.
-pub fn proxy_env_with(
-    agent: AgentKind,
-    endpoint: &str,
-    key: Option<String>,
-) -> Result<Vec<(String, String)>, MemberError> {
+pub fn proxy_env(agent: AgentKind, endpoint: &str, key: Option<String>) -> Result<Vec<(String, String)>, ProxyError> {
     let endpoint = endpoint.trim();
     let has_host = reqwest::Url::parse(endpoint)
         .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host());
     if !has_host {
-        return Err(MemberError::Invalid(format!(
+        return Err(ProxyError::Invalid(format!(
             "proxy endpoint {endpoint:?} must start with http:// or https:// and name a host"
         )));
     }
@@ -161,14 +77,14 @@ pub fn proxy_env_with(
             // the key in `x-goog-api-key`, so the proxy must speak that wire format. The adapter
             // adds `--settings {"modelProvider":"gemini"}` when it sees the base URL variable.
             // agy gives `GOOGLE_API_KEY` precedence over `GEMINI_API_KEY`, so both are set to the
-            // member's proxy key so an ambient `GOOGLE_API_KEY` on the server never overrides it.
+            // proxy's key so an ambient `GOOGLE_API_KEY` on the server never overrides it.
             Ok(vec![
                 (crate::agents::antigravity::PROXY_BASE_ENV.into(), endpoint.to_string()),
                 (crate::agents::antigravity::PROXY_KEY_ENV.into(), key.clone()),
                 (crate::agents::antigravity::PROXY_ALT_KEY_ENV.into(), key),
             ])
         }
-        other => Err(MemberError::Unsupported(format!(
+        other => Err(ProxyError::Unsupported(format!(
             "the model proxy path is supported for claude-code, codex and agy only; {} has no verified \
              proxy setting",
             other.as_str()
@@ -176,92 +92,14 @@ pub fn proxy_env_with(
     }
 }
 
-impl Store {
-    pub fn set_session_proxy(&self, session_id: &str, p: &ProxySpec) -> anyhow::Result<()> {
-        self.conn().execute(
-            "INSERT OR REPLACE INTO session_proxy (session_id, endpoint, key_env) VALUES (?1, ?2, ?3)",
-            params![session_id, p.endpoint.trim(), p.key_env],
-        )?;
-        Ok(())
-    }
-
-    pub fn session_proxy(&self, session_id: &str) -> anyhow::Result<Option<ProxySpec>> {
-        Ok(self
-            .conn()
-            .query_row(
-                "SELECT endpoint, key_env FROM session_proxy WHERE session_id = ?1",
-                params![session_id],
-                |r| Ok(ProxySpec { endpoint: r.get(0)?, key_env: r.get(1)? }),
-            )
-            .optional()?)
-    }
-}
-
-/// Add the start hook that applies a session's proxy path to its agent process.
-pub fn install(sessions: &std::sync::Arc<Sessions>) {
-    let weak = std::sync::Arc::downgrade(sessions);
-    sessions.add_start_hook(std::sync::Arc::new(move |rec: &SessionRecord| {
-        let Some(s) = weak.upgrade() else { return Vec::new() };
-        let Ok(Some(p)) = s.store().session_proxy(&rec.id) else { return Vec::new() };
-        proxy_env(rec.agent, &p, |k| std::env::var(k).ok()).unwrap_or_default()
-    }));
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum CreateMemberError {
-    #[error(transparent)]
-    Member(#[from] MemberError),
-    #[error(transparent)]
-    Session(#[from] SessionError),
-}
-
-/// Create the session of a member from its definition. A fixed account is passed to the
-/// router as requested; the pipeline lets the router choose (FR-U3), unless the member's project
-/// has a profile override for the harness (FR-L20, FR-L26), which is then requested instead.
-pub fn create_member_session(
-    sessions: &Sessions,
-    def: &MemberDef,
-    new: impl FnOnce(AgentKind) -> NewSession,
-) -> Result<SessionRecord, CreateMemberError> {
-    let r = def.resolve()?;
-    let new = new(r.agent);
-    // FR-L20: with no fixed account, the project's override for this harness (when its account
-    // still exists) decides before the router does.
-    let requested = match &r.account {
-        AccountChoice::Fixed(id) => Some(id.clone()),
-        AccountChoice::Pipeline => sessions
-            .store()
-            .project_account_override(&new.project, r.agent)
-            .map_err(SessionError::Other)?,
-    };
-    let rec = sessions.create_with_account(new, requested.as_deref())?;
-    if let Some(p) = &r.proxy {
-        if let Err(e) = sessions.store().set_session_proxy(&rec.id, p) {
-            return Err(SessionError::Other(e).into());
-        }
-    }
-    Ok(rec)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn def(account: Option<&str>, pipeline: bool) -> MemberDef {
-        MemberDef {
-            harness: "claude code".into(),
-            account: account.map(String::from),
-            pipeline,
-            proxy: None,
-        }
-    }
+    const ENDPOINT: &str = "http://127.0.0.1:9000";
 
-    #[test]
-    fn fr_a9_neither_or_both_account_choices_are_rejected() {
-        assert!(def(None, false).resolve().is_err());
-        assert!(def(Some("a1"), true).resolve().is_err());
-        assert_eq!(def(Some("a1"), false).resolve().unwrap().account, AccountChoice::Fixed("a1".into()));
-        assert_eq!(def(None, true).resolve().unwrap().account, AccountChoice::Pipeline);
+    fn env(agent: AgentKind) -> Vec<(String, String)> {
+        proxy_env(agent, ENDPOINT, Some("sekret".into())).unwrap()
     }
 
     #[test]
@@ -274,36 +112,29 @@ mod tests {
 
     #[test]
     fn fr_u6_claude_code_proxy_sets_anthropic_base_url() {
-        let p = ProxySpec { endpoint: "http://127.0.0.1:9000".into(), key_env: Some("K".into()) };
-        let env = proxy_env(AgentKind::ClaudeCode, &p, |k| (k == "K").then(|| "sekret".into())).unwrap();
-        assert!(env.contains(&("ANTHROPIC_BASE_URL".into(), "http://127.0.0.1:9000".into())));
+        let env = env(AgentKind::ClaudeCode);
+        assert!(env.contains(&("ANTHROPIC_BASE_URL".into(), ENDPOINT.into())));
         assert!(env.contains(&("ANTHROPIC_AUTH_TOKEN".into(), "sekret".into())));
     }
 
     #[test]
     fn fr_u6_unsupported_harness_with_proxy_errors() {
-        let p = ProxySpec { endpoint: "http://x".into(), key_env: None };
-        let e = proxy_env(AgentKind::Scripted, &p, |_| None).unwrap_err();
-        assert!(matches!(e, MemberError::Unsupported(_)));
-        let mut d = def(None, true);
-        d.harness = "scripted".into();
-        d.proxy = Some(p);
-        assert!(d.resolve().is_err());
+        let e = proxy_env(AgentKind::Scripted, "http://x", None).unwrap_err();
+        assert!(matches!(e, ProxyError::Unsupported(_)));
+        assert!(e.to_string().contains("claude-code, codex and agy only"), "{e}");
     }
 
     #[test]
     fn fr_u6_codex_proxy_sets_base_and_key_markers() {
-        let p = ProxySpec { endpoint: "http://127.0.0.1:9000".into(), key_env: Some("K".into()) };
-        let env = proxy_env(AgentKind::Codex, &p, |k| (k == "K").then(|| "sekret".into())).unwrap();
-        assert!(env.contains(&("EMBER_CODEX_PROXY_BASE_URL".into(), "http://127.0.0.1:9000".into())));
+        let env = env(AgentKind::Codex);
+        assert!(env.contains(&("EMBER_CODEX_PROXY_BASE_URL".into(), ENDPOINT.into())));
         assert!(env.contains(&("EMBER_CODEX_PROXY_KEY".into(), "sekret".into())));
     }
 
     #[test]
     fn fr_u6_agy_proxy_sets_gemini_base_and_key() {
-        let p = ProxySpec { endpoint: "http://127.0.0.1:9000".into(), key_env: Some("K".into()) };
-        let env = proxy_env(AgentKind::Antigravity, &p, |k| (k == "K").then(|| "sekret".into())).unwrap();
-        assert!(env.contains(&("GOOGLE_GEMINI_BASE_URL".into(), "http://127.0.0.1:9000".into())));
+        let env = env(AgentKind::Antigravity);
+        assert!(env.contains(&("GOOGLE_GEMINI_BASE_URL".into(), ENDPOINT.into())));
         assert!(env.contains(&("GEMINI_API_KEY".into(), "sekret".into())));
         assert!(env.contains(&("GOOGLE_API_KEY".into(), "sekret".into())));
     }

@@ -126,9 +126,9 @@ struct World {
 fn world() -> World {
     let agents = Recording::default();
     let sessions = Sessions::new(Arc::new(Store::open_in_memory().unwrap()), vec![Arc::new(agents.clone()) as Arc<dyn AgentAdapter>]);
-    // Accounts as the router would hand them out: whatever was requested.
+    // The leader asks for its account; the teammate gets the one of its harness's profile.
     sessions.set_account_router(Arc::new(|_agent, requested: Option<&str>| {
-        Ok(requested.map(|id| (id.to_string(), "requested".to_string())))
+        Ok(Some((requested.unwrap_or("acct-mate").to_string(), "test".to_string())))
     }));
     // Short FR-T8 timings so the report of the teammate's turn arrives within the run.
     let mut config = A2aConfig::new("http://127.0.0.1:1");
@@ -246,11 +246,9 @@ async fn run_scripted_team(root: &Path) -> (Evidence, Vec<String>) {
     w.sessions.answer(&lead, "approval-1", ApprovalDecision::AllowOnce).await.unwrap();
     wait_for("the leader's turn", || w.sessions.store().session(&lead).unwrap().unwrap().status == SessionStatus::Finished).await;
 
-    // What a real leader does on its own (V2 asks it in plain words): spawn and assign. The
-    // account is pinned here because T0 verifies the accounts are apart (`--account` is for
-    // verification, D30).
+    // What a real leader does on its own (V2 asks it in plain words): spawn and assign.
     let (st, v) = call(&w, &lead, "POST", "/api/a2a/team/members",
-        Some(json!({ "name": "mate", "account": "acct-mate", "prompt": "Copy marker.txt into result.txt, mail me its value, close task 1." }))).await;
+        Some(json!({ "name": "mate", "prompt": "Copy marker.txt into result.txt, mail me its value, close task 1." }))).await;
     assert_eq!(st, StatusCode::CREATED, "{v}");
     let mate = v["member"]["session_id"].as_str().unwrap().to_string();
     let (st, v) = call(&w, &lead, "POST", "/api/a2a/team/tasks", Some(json!({ "title": "copy the marker", "assignee": "mate" }))).await;

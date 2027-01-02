@@ -5,8 +5,8 @@
 //!   Only the leader spawns and ends teammates. A session leads at most one team and is never
 //!   both a leader and a teammate (no nested teams).
 //! - **Teammates** are ordinary sessions in the leader's project, created with the agent and
-//!   computer the leader chose, under their harness's profile (D30; `--account` only for
-//!   verification), and nothing else from the leader (no model, no
+//!   computer the leader chose, under their harness's profile (D30),
+//!   and nothing else from the leader (no model, no
 //!   transcript, no approvals: each teammate keeps its own approvals, answered in its own
 //!   session). The first prompt arrives as an A2A message from the leader (FR-T3), so the
 //!   teammate can reply with one call.
@@ -244,6 +244,7 @@ pub struct TeamView {
 
 /// `POST /a2a/team/members`.
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SpawnRequest {
     pub name: String,
     /// Agent kind (`claude-code`, `codex`); default: the leader's.
@@ -254,17 +255,6 @@ pub struct SpawnRequest {
     /// the server yet (FR-L17), so any other name is refused. *[leader, 2026-11-22, #82]*
     #[serde(default)]
     pub profile: Option<String>,
-    /// One fixed account id, for verification and debugging only (D30: the profile decides
-    /// otherwise). Exclusive with a named `profile`.
-    #[serde(default)]
-    pub account: Option<String>,
-    /// Use the account-switching pipeline (FR-U3). Exclusive with `account`; when neither is
-    /// given the pipeline is used (the pre-FR-A9 default).
-    #[serde(default)]
-    pub pipeline: bool,
-    /// Model proxy path (FR-U6); Claude Code only.
-    #[serde(default)]
-    pub proxy: Option<crate::members::ProxySpec>,
     /// Computer id; default: the main server (`local`).
     #[serde(default)]
     pub computer: Option<String>,
@@ -666,7 +656,7 @@ pub fn move_notice(name: &str, from: &str, to: &str, fell_back: bool) -> String 
 
 /// The profile a spawn names (FR-T7, D30, #82): none or `default` is the harness's profile.
 /// Named profiles live on the client device until the server stores them (FR-L17).
-fn check_profile(profile: Option<&str>, account: Option<&str>, agent: crate::agents::AgentKind) -> Result<(), A2aError> {
+fn check_profile(profile: Option<&str>, agent: crate::agents::AgentKind) -> Result<(), A2aError> {
     let Some(p) = profile.map(str::trim).filter(|p| !p.is_empty()) else {
         return Ok(());
     };
@@ -676,11 +666,6 @@ fn check_profile(profile: Option<&str>, account: Option<&str>, agent: crate::age
              (FR-L17); leave out --profile to use the {} default profile",
             agent.as_str()
         )));
-    }
-    if account.is_some() {
-        return Err(A2aError::BadRequest(
-            "--profile and --account are exclusive; the profile chooses the account".into(),
-        ));
     }
     Ok(())
 }
@@ -887,14 +872,7 @@ impl A2a {
                 .ok_or_else(|| A2aError::BadRequest(format!("unknown agent {a}")))?,
             None => leader.agent,
         };
-        let account = req.account.as_deref().map(str::trim).filter(|a| !a.is_empty());
-        check_profile(req.profile.as_deref(), account, agent)?;
-        let def = crate::members::MemberDef {
-            harness: agent.as_str().to_string(),
-            account: account.map(String::from),
-            pipeline: req.pipeline || account.is_none(),
-            proxy: req.proxy.clone(),
-        };
+        check_profile(req.profile.as_deref(), agent)?;
         let title = req
             .title
             .as_deref()
@@ -923,18 +901,15 @@ impl A2a {
         }
         // Same project and directory; nothing else is inherited (model, account, computer and
         // approvals are the teammate's own).
-        let rec = crate::members::create_member_session(&self.sessions, &def, |agent| NewSession {
+        let new = NewSession {
             project: leader.project.clone(),
             agent,
             cwd: leader.cwd.clone().into(),
             model: None,
             title,
             chat_mode: crate::store::ChatMode::Agent,
-        })
-        .map_err(|e| match e {
-            crate::members::CreateMemberError::Member(e) => A2aError::BadRequest(e.to_string()),
-            crate::members::CreateMemberError::Session(e) => session_error(e),
-        })?;
+        };
+        let rec = self.sessions.create(new).map_err(session_error)?;
         let team_id = match existing {
             Some(id) => id,
             None => store.create_team(caller, &leader.project)?.id,

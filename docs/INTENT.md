@@ -228,7 +228,7 @@ running VS Code Web through Ember's wrapping layer, whose current implementation
 UI 구현하고 IDE 부분만 dioxus-compose로 해야지"] The base UI (launcher, shell, 홈, 프로젝트, 세션,
 conversation, 채널, 루틴, 버전 관리, 에이전트, 파일, the computer monitor, characters, settings and
 search) is built on `compose-rust` directly. Only the IDE part is built on `dioxus-compose`: the
-Ember 에디터 screen and the workbench chrome drawn with Code-OSS CSS (D9a, D23). Both run in one
+Ember 에디터 screen (D9a). Both run in one
 app, with no webview.
 
 **Previous wording.** Until 2026-10-26 this decision read "The launcher and the conversation
@@ -593,6 +593,8 @@ Rejected: messages as the only channel between sessions.
 
 ### D23: Ember vendors Code-OSS CSS by script and builds the workbench chrome rsx
 
+**Ended** *[leader 승인] (darkpyonix leader, 2027-01-02)*. The Ember 에디터 window is drawn from the mockup (D25, D38) and no screen used this chrome. The stylesheets, their script and check, the page and `FR-L14` are deleted. What follows is the decision as it stood.
+
 **Decision.** [provisional, leader decision 2026-10-25, user confirmation pending] *(Scope, corrected 2026-11-06: this decides how the chrome is drawn, not how it looks; the design is D25 and the mockup, see D38.)* Ember carries the Code-OSS CSS the workbench chrome needs, in `ember-units/ember-client/assets/code-oss/`. `.github/scripts/ose/vendor-workbench-css.sh` fetches it from the Code-OSS commit the OSE build pins (`PINNED_COMMIT` in `ember-units/ember-client/src/editor_conn/mod.rs`, tag in `.github/scripts/ose/VERSION`) and records the commit hash and the MIT notice in every file. Ember's only edit is `workbench-has.patch`, which turns `:has()` rules into state classes (#142). Ember builds the workbench chrome rsx (tree rows, view filter, title bar command center, action widget) and sets those classes (#143). There is no HTML `.rendered-markdown` path, so `renderedMarkdown.css` is not vendored.
 
 **Rejected.** Copying the CSS by hand (it drifts from the pinned Code-OSS and loses the commit record). A stylo patch for `:has()` (the replacement cost is small). Rendering markdown as HTML with `.rendered-markdown`.
@@ -605,7 +607,7 @@ Rejected: messages as the only channel between sessions.
 
 - **Transport** *[leader 승인 2026-12-28]*: files travel over the existing peer-to-peer tunnel and its relay fallback (D8, `FR-N1`, `FR-N5`), as another stream on the same transport. No new network path, no new account system.
 - **Devices** *[user, 2026-10-25: "연결된 모든 사용자 장비"; leader 승인 2026-12-28]*: "the user's devices" are every device the user's server admits with full scope (`FR-N8`) and every computer registered on it, whether they came through the hub account or were added by hand. The server's device list says who is the user's, not the GitHub account: a device added without the hub is the user's too. A device with a narrower scope sends nothing. Another person's device is out of scope here.
-- **Receiving** *[provisional]*: a transfer needs the receiver's consent. Received files land in a known folder and are listed with a transfer history in the Files menu.
+- **Receiving** *[provisional]*: a transfer needs the receiver's consent, given each time or, for the devices the receiver chose to always accept from, once (`FR-F9`). Received files land in a known folder and are listed with a transfer history in the Files menu.
 - **Reliability** *[leader 승인 2026-12-28]*: large files stream in chunks and resume after a dropped connection.
 - **Mobile** *[provisional]*: the phone and tablet clients take part through the OS share sheet.
 
@@ -782,8 +784,8 @@ profile override.
 project defaults), a permission-mode chip lists the modes the chosen harness supports: ask for
 every command, auto-approve edits only, bypass (allow everything), plan mode. Bypass is shown in
 the warning colour. Each harness has a default mode in 에이전트 → 모델. The four modes, their names
-and which harness supports which are [provisional] until each CLI's real modes are checked by an
-integration test (AGENTS.md rule 4); bypass is today's approve-all (`FR-A5`).
+and which harness supports which wait for #1426's tests, which check each CLI's real modes
+(AGENTS.md rule 4); bypass is today's approve-all (`FR-A5`).
 
 **Why.** The owner switches between careful and unattended runs often, and the choice belongs at
 the start of a session, not in a menu afterwards.

@@ -670,29 +670,18 @@ async fn fr_t7_spawn_follows_the_harness_profile() {
         Some(json!({ "name": "carol", "prompt": "go", "profile": "fast" }))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
     assert!(v.to_string().contains("FR-L17"), "{v}");
-    let (st, v) = agent(&w, &lead, "POST", "/api/a2a/team/members",
-        Some(json!({ "name": "carol", "prompt": "go", "profile": "default", "account": "acct-2" }))).await;
-    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
-    assert!(v.to_string().contains("exclusive"), "{v}");
+    // INTENT D30: a teammate has no account, pipeline or proxy of its own.
+    for own in [json!({ "account": "acct-2" }), json!({ "pipeline": true }), json!({ "proxy": { "endpoint": "http://127.0.0.1:1" } })] {
+        let mut body = json!({ "name": "carol", "prompt": "go" });
+        body.as_object_mut().unwrap().extend(own.as_object().unwrap().clone());
+        let (st, v) = agent(&w, &lead, "POST", "/api/a2a/team/members", Some(body)).await;
+        assert!(st.is_client_error(), "{own}: {v}");
+    }
     assert_eq!(w.sessions.store().sessions(None).unwrap().len(), before, "a refused spawn creates nothing");
 
     let text = w.agents.instructions(&lead);
     assert!(text.contains("team spawn <name>") && text.contains("profile"), "{text}");
     assert!(!text.contains("--account"), "{text}");
-}
-
-// FR-T7 (#82): `--account` still pins one account, for verification and debugging.
-#[tokio::test]
-async fn fr_t7_account_flag_still_works() {
-    let w = world();
-    let lead = leader(&w, "lead").await;
-    let asked = recording_router(&w);
-    let (st, v) = agent(&w, &lead, "POST", "/api/a2a/team/members",
-        Some(json!({ "name": "alice", "prompt": "go", "account": "acct-2" }))).await;
-    assert_eq!(st, StatusCode::CREATED, "{v}");
-    let alice = v["member"]["session_id"].as_str().unwrap();
-    assert_eq!(w.sessions.store().session(alice).unwrap().unwrap().account_id.as_deref(), Some("acct-2"));
-    assert_eq!(asked.lock().unwrap().clone(), vec![Some("acct-2".to_string())]);
 }
 
 // FR-T7, Q-T4 [leader, 2026-11-20] (#82): a spawn onto a computer without the leader's directory

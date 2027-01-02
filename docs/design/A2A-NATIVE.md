@@ -116,7 +116,7 @@ see. Built-ins are never blocked (D5), so leakage is measured and then fixed in 
 3. A send the model claims but the recorder lacks is a delivery failure, counted separately.
 4. A CLI version bump re-runs the whole suite before the new version is listed as supported.
 5. Leakage at runtime (a built-in used in real sessions) is only observable for agents whose
-   stream shows tool names; the share is shown in the A2A admin view [provisional].
+   stream shows tool names; showing the share to the user is not built (#1707) [provisional].
 
 ## Keeping the runtime token out of the shell
 

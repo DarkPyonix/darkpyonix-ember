@@ -1463,7 +1463,7 @@ pub mod page {
             } else {
                 let mut items = items_for_workbench(mode, keymap, Os::current(), &s.folder, &files, &ext_commands, &recent);
                 if matches!(mode, crate::app::ui::palette::Mode::Commands | crate::app::ui::palette::Mode::Everything) {
-                    items.to_mut().extend(crate::app::ui::editor_menu::palette_items(keymap, crate::app::ui::editor_states::view::auto_save(&s)));
+                    items.to_mut().extend(crate::app::ui::editor_menu::palette_items(keymap, crate::app::ui::editor_states::view::auto_save(s)));
                 }
                 let ranked = rank(file_q, &items);
                 (items, ranked, suffix)

@@ -209,6 +209,28 @@ class RealMap(unittest.TestCase):
             child.communicate(b"\n")
 
 
+class FirstFrame(unittest.TestCase):
+    """The line each renderer writes, and lines near it that are no frame."""
+
+    def drawn(self, text):
+        return bool(nfr.FIRST_FRAME.search(text.encode()))
+
+    def test_the_lines_of_the_three_systems(self):
+        for line in (
+            "2027-01-02 19:33:01.078 ember-app[65546:176691458] compose-rust: first frame drawn, 1440x900",
+            "compose-rust: first frame drawn, 1440x900",
+            "compose-rust: dcomp: first frame shown (a GPU frame): commit 0, surface 1440x900, fitted 1440x900",
+        ):
+            self.assertTrue(self.drawn("before\r\n" + line + "\r\n"), line)
+
+    def test_what_comes_before_the_first_frame_is_none(self):
+        # From the same Windows log, before the frame.
+        self.assertFalse(self.drawn("""compose-rust: dcomp: first Commit 0x00000000
+compose-rust: composition surface on a visual of the window, 1440x900; size changes painted into the window's redirection surface (#319)
+compose-rust: resize-mode: draw texture -> 2048x1280 because a frame needed more room
+"""))
+
+
 class Report(unittest.TestCase):
     def process(self, mb):
         return dict(part="app", ws=mb, private_ws=mb / 2, private=mb * 2, shared=mb / 2, gpu_dedicated=None, gpu_shared=None)
@@ -329,6 +351,11 @@ class EndToEnd(unittest.TestCase):
 
     def test_draws_reports(self):
         self.assertEqual(self.run_main(self.fake(DRAWN)), 0)
+
+    def test_alone_needs_no_server(self):
+        app = self.fake('case "$EMBER_SERVER_URL" in http://127.0.0.1:*) ;; *) exit 4 ;; esac\n'
+                        "echo 'compose-rust: dcomp: first frame shown (a GPU frame): commit 0'\nsleep 30\n")
+        self.assertEqual(nfr.main(["--app", app, "--state", "alone", "--runs", "1", "--settle", "0.2", "--rest", "0"]), 0)
 
     def test_gate_fails_above_line(self):
         self.assertEqual(self.run_main(self.fake(DRAWN), "--target-mb", "0.001"), 1)

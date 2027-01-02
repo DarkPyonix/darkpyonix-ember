@@ -788,10 +788,13 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
             let selected = remember_with_key(format!("{}/{}/{base:?}/tab", ctx.key, c.id), || mutable_state_of(0usize));
             let current = selected.get().min(tabs.len().saturating_sub(1));
             { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
-                { use ::compose_rust::ui::Tabs; Tabs!(current, modifier = Modifier::new().fill_max_width(), {
+                { use ::compose_rust::ui::Tabs; Tabs!(current, modifier = Modifier::new().fill_max_width(), color = paint(p.ink), {
                     for (i, (title, _)) in tabs.iter().enumerate() {
-                        { use ::compose_rust::ui::Box; Box!(on_click = Some(move || selected.set(i)), modifier = Modifier::new().padding(SP[2]), {
-                            Txt(title, TypeRole::Body, None, Some(1), None, None, None);
+                        // The colours of a chosen chip (`FilterChip`): the toolkit's own mark is the
+                        // surface's colour, which a surface does not show.
+                        let ink = if i == current { p.ink_text } else { p.text_2 };
+                        { use ::compose_rust::ui::Box; Box!(on_click = Some(move || selected.set(i)), modifier = Modifier::new().padding(SP[2]).selected(i == current), {
+                            Txt(title, TypeRole::Body, Some(paint(ink)), Some(1), None, None, None);
                         }) };
                     }
                 }) };
@@ -1620,6 +1623,47 @@ mod tests {
         let draw_code = &src[..src.find("#[cfg(test)]").unwrap()];
         assert!(!draw_code.contains(&[".as_bool", "()"].concat()), "every boolean prop goes through resolve_bool");
         assert!(!draw_code.contains(&["Value::", "as_bool"].concat()), "every boolean prop goes through resolve_bool");
+    }
+
+    #[test]
+    fn fr_l43_a2_the_chosen_tab_is_marked_and_follows_a_press() {
+        let _guard = crate::app::services::test_guard();
+        let block = create(
+            r#"[{"id":"root","component":"Tabs","tabs":[{"title":"하나","child":"a"},{"title":"둘","child":"b"}]},
+                {"id":"a","component":"Text","text":"첫째"},{"id":"b","component":"Text","text":"둘째"}]"#,
+            "{}",
+        );
+        SURFACE.with(|s| *s.borrow_mut() = Some(surface(&block)));
+        let mut host = Host::new(|| Box::new(Recomposer::new(view)));
+        let mut tree = Tree::default();
+        let bytes = host.rebuild().expect("rebuild").to_vec();
+        let drawn = decode_batch(&bytes).expect("decode");
+        tree.take(&drawn);
+        let p = ember_theme().palette;
+        // The colours a batch sets, by node.
+        let colours = |batch: &[Mutation]| -> HashMap<u32, i64> {
+            batch
+                .iter()
+                .filter_map(|m| match m {
+                    Mutation::SetProp { node_id, property: PropertyKind::Color, value: PropertyValue::Integer(bits) } => Some((*node_id, *bits)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let bits = |c: compose_rust::Color| paint(c).to_bits() as i64;
+        let (one, two) = (tree.node_with_text("하나"), tree.node_with_text("둘"));
+        let first = colours(&drawn);
+        assert_eq!((first.get(&one), first.get(&two)), (Some(&bits(p.ink_text)), Some(&bits(p.text_2))));
+        assert!(first.values().any(|c| *c == bits(p.ink)), "the mark has the ink colour: {first:?}");
+
+        // The second tab's own click: the last handler drawn.
+        let (node, handler) = tree.handler(PropertyKind::OnClick, None);
+        let (bytes, _) = host.dispatch(HostEvent::new(node, handler, EventPayload::Clicked)).expect("click");
+        let batch = decode_batch(bytes).expect("decode");
+        let after = colours(&batch);
+        tree.take(&batch);
+        assert_eq!((after.get(&one), after.get(&two)), (Some(&bits(p.text_2)), Some(&bits(p.ink_text))));
+        assert!(tree.has_text("둘째"));
     }
 
     #[test]

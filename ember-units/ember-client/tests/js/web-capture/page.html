@@ -19,6 +19,7 @@
   <textarea id="memo">SECRET-written-memo</textarea>
 </form>
 <div id="note" contenteditable="true"><p>SECRET-edited</p></div>
+<sales-card id="card"></sales-card>
 <noscript>SECRET-noscript</noscript>
 <template><p>SECRET-template</p></template>
 <script>
@@ -29,6 +30,7 @@
   document.getElementById('empty').sheet.insertRule('.wide { width: 80px; height: 40px; }');
   const plot = document.getElementById('plot').getContext('2d');
   plot.fillRect(0, 0, 10, 20);
+  document.getElementById('card').attachShadow({ mode: 'open' }).innerHTML = '<p>그림자 안</p>';
   // A framework writes what is typed into the attribute too.
   const name = document.getElementById('name');
   name.value = 'SECRET-typed-name';

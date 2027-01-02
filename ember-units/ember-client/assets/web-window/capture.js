@@ -80,6 +80,14 @@
     (copy.querySelector('head') || copy).append(style);
   }
   copy.querySelectorAll('noscript, template, meta').forEach((e) => e.remove());
+  // What a shadow root draws is not in the copy. An empty one is named, for the report; a closed
+  // one cannot be seen from here.
+  from.forEach((old, i) => {
+    if (!old.shadowRoot) return;
+    const root = copy.ownerDocument.createElement('template');
+    root.setAttribute('shadowrootmode', 'open');
+    to[i].prepend(root);
+  });
   const comments = copy.ownerDocument.createTreeWalker(copy, NodeFilter.SHOW_COMMENT);
   const found = [];
   while (comments.nextNode()) found.push(comments.currentNode);

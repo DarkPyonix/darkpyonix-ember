@@ -213,6 +213,12 @@ impl Walk<'_> {
                 Ok(Vec::new())
             }
             "svg" => Ok(self.inline_svg(el)),
+            // A shadow root (written in the page, or named by the capture) is not drawn.
+            "template" if el.value().attr("shadowrootmode").is_some() => {
+                let host = el.parent().and_then(ElementRef::wrap).map_or("?", |h| h.value().name());
+                self.report.add(Kind::DroppedElement, format!("shadow root of <{host}>"));
+                Ok(Vec::new())
+            }
             t if SILENT.contains(&t) => Ok(Vec::new()),
             t if NO_NATIVE.contains(&t) => {
                 self.report.add(Kind::DroppedElement, describe(el));

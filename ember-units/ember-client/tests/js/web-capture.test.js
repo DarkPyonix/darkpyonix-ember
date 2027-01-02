@@ -66,6 +66,12 @@ test('nothing typed, hidden, stored or written in a script is in the capture', (
   assert.match(html, /<script><\/script>/);
 });
 
+test('a shadow root is named and its content is not there', () => {
+  assert.match(html, /<sales-card id="card"><template shadowrootmode="open"><\/template><\/sales-card>/);
+  assert.doesNotMatch(html, /그림자 안/);
+  assert.equal(html.match(/<template/g).length, 1);
+});
+
 test('the words on buttons and boxes stay', () => {
   assert.match(html, /<input type="submit" value="보내기">/);
   assert.match(html, /<input type="checkbox" value="weekly" checked="">/);

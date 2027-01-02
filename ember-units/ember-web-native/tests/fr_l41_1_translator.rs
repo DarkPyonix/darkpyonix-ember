@@ -311,6 +311,15 @@ fn fr_l41_1_a_captured_page_carries_nothing_typed() {
     assert!(matches!(translate_tar(&files, &Options { captured: out, ..Options::default() }), Err(Error::UnsafePath(_))));
 }
 
+/// (5): what a shadow root draws is not in the app, and the report says so.
+#[test]
+fn fr_l41_1_a_shadow_root_is_reported() {
+    let page = r#"<body><p>Kept</p><div><template shadowrootmode="open"><p>inside</p></template></div><template><p>inert</p></template></body>"#;
+    let t = translate_tar(&tar_of(&[("index.html", page.as_bytes())]), &Options::default()).unwrap();
+    assert_eq!(t.report.item(Kind::DroppedElement).unwrap().first, ["shadow root of <div>"]);
+    assert_eq!((t.report.verdict, t.contents.text.as_str()), (Verdict::Partial, "Kept"));
+}
+
 #[test]
 fn fr_l41_1_refuses_an_empty_body() {
     let page = "<html><head><title>x</title></head><body>  <script>render()</script>\n</body></html>";

@@ -1,56 +1,62 @@
 # Previews: app next to mockup (SPEC FR-L37)
 
-Status (#222): CI runs the mockup-pair script. The `#[Preview]` entries are
-written; exporting them to PNG in CI is not built (compose-rust#1183).
+Status (#222): CI draws every screen from its `#[Preview]` and captures the editor's window. Until
+compose-rust#1387 is fixed, text in the `Mono` font (code, paths) is empty in the drawn pictures.
 
 ## English
 
 ### What it does
 
-`.github/scripts/preview/side-by-side.sh` captures every client screen next to its mockup render.
+`.github/scripts/preview/side-by-side.sh` puts every client screen next to its mockup render.
 For each row of `.github/scripts/preview/screens.tsv`, at each size and theme, it:
 
 1. renders the mockup page in headless Chromium at the same size and theme
    (`side_by_side.py render`, Playwright through `uv run --with playwright`);
-2. starts the client, built with the `review-capture` feature, on demo data (a fresh `EMBER_DATA_DIR` and no server variable, FR-L44.1) with `EMBER_CR_SHELL`,
-   `EMBER_CR_SIZE`, `EMBER_CR_ROUTE` and the row's other `EMBER_CR_*` hooks, waits for the first
-   frame, and captures the window by its own window id (`window-id.js`);
-3. converts the capture to sRGB with `sips`, because a capture carries the display profile and
-   token colours match only on the converted copy;
-4. joins the two images, app on the left and mockup on the right
+2. makes the app's picture, in one of two ways:
+   - **a screen of the shell** is drawn from its `#[Preview]` function by `compose-rust-preview
+     export`, without a window, in sRGB. One call draws all sizes and themes of a row;
+   - **the editor** (route `editor`) is a window of its own, so it is captured. The client, built
+     with the `review-capture` feature, starts on demo data (a fresh `EMBER_DATA_DIR` and no server
+     variable, FR-L44.1) with the row's `EMBER_CR_*` hooks. The script waits for the first frame,
+     captures the window by its own window id (`window-id.js`), and converts the capture to sRGB
+     with `sips`, because a capture carries the display profile;
+3. joins the two images, app on the left and mockup on the right
    (`side_by_side.py join`, Pillow through `uv run --with pillow`).
 
 Sizes: 1440x900, 1024x800, 768x900, 390x844. Themes: light and dark.
 
-It runs on macOS only for now, because it uses `screencapture`, CoreGraphics window ids and
-`sips`. It needs a display and the Screen Recording permission for the terminal that runs it. The
-CI job "Screen previews" (`.github/workflows/test-previews.yml`, #222) runs it on a hosted
-`macos-15` runner and uploads the images as the artifact `ember-previews-macos`. A capture,
-render or join failure fails the job. The job still uploads any images and logs that were written.
-It pairs every capture with the mockup in `docs/design/mockup/` (committed with the owner's
-approval, 2026-11-21).
+The previews are drawn on macOS and Linux, and need no display. The editor is captured on macOS
+only, and needs a display and the Screen Recording permission for the terminal that runs it.
+
+The CI workflow "Screen previews" (`.github/workflows/test-previews.yml`, #222) has a job for each:
+`ubuntu-latest` draws the screens (artifact `ember-previews`), and `macos-15` captures the editor
+(artifact `ember-previews-editor`). A drawing, capture, render or join failure fails the job. The job
+still uploads any images and logs that were written. It pairs every picture with the mockup in
+`docs/design/mockup/` (committed with the owner's approval, 2026-11-21).
 
 ### How to run
 
 ```sh
 MOCKUP_DIR=/path/to/design-mockup .github/scripts/preview/side-by-side.sh
 MOCKUP_DIR=/path/to/design-mockup .github/scripts/preview/side-by-side.sh --only home --size 390 --theme dark
+.github/scripts/preview/side-by-side.sh --rows previews   # no editor, so no display and no client binary
 .github/scripts/preview/side-by-side.sh --list
 ```
 
 | Variable | Meaning | Default |
 |---|---|---|
-| `MOCKUP_DIR` | The mockup folder, `docs/design/mockup` in this repository. Without it, only the app is captured (no pairs, no `uv` needed). | none |
-| `EMBER_APP_BIN` | The client binary, built with `cargo build --features review-capture`, because no other build reads the review hooks (FR-L37). | `ember-units/ember-client/target/debug/ember-app` |
+| `MOCKUP_DIR` | The mockup folder, `docs/design/mockup` in this repository. Without it, only the app is drawn (no pairs, no `uv` needed). | none |
+| `PREVIEW_TOOL` | `compose-rust-preview`, installed from the compose-rust commit that `ember-client` pins: `cargo install --locked --git https://github.com/DarkPyonix/compose-rust --rev <commit> compose-rust-preview`. It builds the client's unit tests. | `compose-rust-preview` on `PATH` |
+| `EMBER_APP_BIN` | For the editor: the client binary, built with `cargo build --features review-capture`, because no other build reads the review hooks (FR-L37). | `ember-units/ember-client/target/debug/ember-app` |
 | `OUT_DIR` | Output folder. | `.scratch/preview/` |
 | `CHROME_BIN` | The browser that renders the mockup. A headless shell is refused: on macOS its screenshots do not finish (#1447). | The newest full Chromium Playwright installed (in `PLAYWRIGHT_BROWSERS_PATH` when it is set), then Google Chrome |
 
-Output under `OUT_DIR`: `pairs/<screen>-<size>-<theme>-pair.png`, `app/` (sRGB), `raw/` (as
-captured), `mockup/`, `logs/` and `index.md`, which lists every pair and every missing one with
+Output under `OUT_DIR`: `pairs/<screen>-<size>-<theme>-pair.png`, `app/` (sRGB), `raw/` (window
+captures as taken), `mockup/`, `logs/` and `index.md`, which lists every pair and every missing one with
 its reason.
 
 Exit status: 0 when every pair is written, 1 when a mockup render or a join failed, 2 for wrong
-usage or a missing tool, 3 when an app window was not found or not captured.
+usage or a missing tool, 3 when an app picture was not drawn or not captured.
 
 ### Rules the script keeps
 
@@ -65,7 +71,7 @@ usage or a missing tool, 3 when an app window was not found or not captured.
 
 `screens.tsv` has one row per screen: name, app route, extra app env, mockup page with its hash,
 mockup `localStorage`, mockup action. A new screen or state is one new row. A row whose mockup
-column is `-` is captured in the app only and gets no pair.
+column is `-` is drawn in the app only and gets no pair.
 
 Known limits:
 
@@ -102,54 +108,67 @@ test fails without it.
 The rows on the `editor` route (`editor`, `editor-terminal`) have none. The editor is a window of its own that holds a Dioxus tree, and a preview
 draws one compose-rust function.
 
-Not built: a CI job that exports the entries to PNG. The toolkit's own export does not run in CI yet
-(compose-rust#1183), so the pair script keeps taking the app image from a window capture (#222).
+A preview is drawn in the app's own theme, with its fonts and colours, and each size starts as a
+fresh launch.
+
+A preview is no check of the window itself. The title strip, the window buttons and focus count as
+seen only on a real window.
 
 ## 한국어
 
+상태(#222): CI가 모든 화면을 `#[Preview]`로 그리고 에디터의 창을 캡처한다. compose-rust#1387이 고쳐질
+때까지 `Mono` 글꼴의 글자(코드, 경로)는 그린 그림에서 비어 있다.
+
 ### 하는 일
 
-`.github/scripts/preview/side-by-side.sh`는 클라이언트의 모든 화면을 목업 렌더 옆에 놓고
-캡처한다. `.github/scripts/preview/screens.tsv`의 각 행을 크기와 테마마다 다음 순서로 처리한다.
+`.github/scripts/preview/side-by-side.sh`는 클라이언트의 모든 화면을 목업 렌더 옆에 놓는다.
+`.github/scripts/preview/screens.tsv`의 각 행을 크기와 테마마다 다음 순서로 처리한다.
 
 1. 목업 페이지를 헤드리스 Chromium에서 같은 크기와 테마로 그린다
    (`side_by_side.py render`, `uv run --with playwright`로 Playwright를 쓴다).
-2. `review-capture` 기능으로 빌드한 클라이언트를 데모 데이터로(새 `EMBER_DATA_DIR`, 서버 변수 없음, FR-L44.1) `EMBER_CR_SHELL`,
-   `EMBER_CR_SIZE`, `EMBER_CR_ROUTE`, 그리고 그 행의 다른 `EMBER_CR_*` 훅과 함께 띄우고, 첫
-   프레임을 기다린 뒤 그 창을 자기 창 id로 캡처한다 (`window-id.js`).
-3. 캡처를 `sips`로 sRGB로 바꾼다. 캡처에는 디스플레이 프로필이 붙어 있어서, 바꾼 사본에서만
-   토큰 색이 맞기 때문이다.
-4. 두 이미지를 붙인다. 왼쪽이 앱, 오른쪽이 목업이다
+2. 앱의 그림을 만든다. 방법은 둘이다.
+   - **셸의 화면**은 `compose-rust-preview export`가 그 화면의 `#[Preview]` 함수로 그린다. 창을 열지
+     않고 sRGB로 그리며, 한 번 부르면 한 행의 모든 크기와 테마가 나온다.
+   - **에디터**(경로 `editor`)는 별도의 창이므로 캡처한다. `review-capture` 기능으로 빌드한
+     클라이언트를 데모 데이터로(새 `EMBER_DATA_DIR`, 서버 변수 없음, FR-L44.1) 그 행의 `EMBER_CR_*`
+     훅과 함께 띄운다. 첫 프레임을 기다려 그 창을 자기 창 id로 캡처하고(`window-id.js`), `sips`로
+     sRGB로 바꾼다. 캡처에는 디스플레이 프로필이 붙어 있기 때문이다.
+3. 두 이미지를 붙인다. 왼쪽이 앱, 오른쪽이 목업이다
    (`side_by_side.py join`, `uv run --with pillow`로 Pillow를 쓴다).
 
 크기는 1440x900, 1024x800, 768x900, 390x844이고 테마는 라이트와 다크다.
 
-지금은 macOS에서만 돈다. `screencapture`, CoreGraphics 창 id, `sips`를 쓰기 때문이다. 디스플레이와
-실행하는 터미널의 화면 기록 권한이 필요하다. CI 작업 "Screen previews"(`.github/workflows/test-previews.yml`,
-#222)가 호스팅 `macos-15` 러너에서 이 스크립트를 돌리고 이미지를 아티팩트 `ember-previews-macos`로 올린다.
-캡처, 렌더링, 이미지 합치기 중 하나라도 실패하면 작업이 실패한다. 그때도 이미 만들어진 이미지와 로그는
-올린다. 모든 캡처를 `docs/design/mockup/`의 목업(소유자 승인, 2026-11-21)과 짝짓는다.
+미리보기는 macOS와 Linux에서 그리며 디스플레이가 필요 없다. 에디터는 macOS에서만 캡처하며,
+디스플레이와 실행하는 터미널의 화면 기록 권한이 필요하다.
+
+CI 워크플로 "Screen previews"(`.github/workflows/test-previews.yml`, #222)에는 작업이 둘 있다.
+`ubuntu-latest`가 화면을 그리고(아티팩트 `ember-previews`), `macos-15`가 에디터를 캡처한다(아티팩트
+`ember-previews-editor`). 그리기, 캡처, 렌더링, 이미지 합치기 중 하나라도 실패하면 작업이 실패한다.
+그때도 이미 만들어진 이미지와 로그는 올린다. 모든 그림을 `docs/design/mockup/`의 목업(소유자 승인,
+2026-11-21)과 짝짓는다.
 
 ### 실행 방법
 
 ```sh
 MOCKUP_DIR=/path/to/design-mockup .github/scripts/preview/side-by-side.sh
 MOCKUP_DIR=/path/to/design-mockup .github/scripts/preview/side-by-side.sh --only home --size 390 --theme dark
+.github/scripts/preview/side-by-side.sh --rows previews   # 에디터를 빼므로 디스플레이와 앱 바이너리가 필요 없다
 .github/scripts/preview/side-by-side.sh --list
 ```
 
 | 변수 | 뜻 | 기본값 |
 |---|---|---|
-| `MOCKUP_DIR` | 목업 폴더, 이 저장소의 `docs/design/mockup`. 주지 않으면 앱만 캡처한다(짝 이미지 없음, `uv` 불필요). | 없음 |
-| `EMBER_APP_BIN` | 클라이언트 바이너리. `cargo build --features review-capture`로 빌드한다. 다른 빌드는 리뷰 훅을 읽지 않기 때문이다(FR-L37). | `ember-units/ember-client/target/debug/ember-app` |
+| `MOCKUP_DIR` | 목업 폴더, 이 저장소의 `docs/design/mockup`. 주지 않으면 앱만 그린다(짝 이미지 없음, `uv` 불필요). | 없음 |
+| `PREVIEW_TOOL` | `compose-rust-preview`. `ember-client`가 고정한 compose-rust 커밋에서 설치한다: `cargo install --locked --git https://github.com/DarkPyonix/compose-rust --rev <커밋> compose-rust-preview`. 클라이언트의 단위 시험을 빌드한다. | `PATH`의 `compose-rust-preview` |
+| `EMBER_APP_BIN` | 에디터용: 클라이언트 바이너리. `cargo build --features review-capture`로 빌드한다. 다른 빌드는 리뷰 훅을 읽지 않기 때문이다(FR-L37). | `ember-units/ember-client/target/debug/ember-app` |
 | `OUT_DIR` | 출력 폴더. | `.scratch/preview/` |
 | `CHROME_BIN` | 목업을 그리는 브라우저. headless shell은 받지 않는다. macOS에서는 화면을 찍다가 멈추기 때문이다(#1447). | Playwright가 받아 둔 가장 새 전체 Chromium(`PLAYWRIGHT_BROWSERS_PATH`가 있으면 그 폴더), 없으면 Google Chrome |
 
-`OUT_DIR` 아래에 `pairs/<screen>-<size>-<theme>-pair.png`, `app/` (sRGB), `raw/` (캡처 원본),
+`OUT_DIR` 아래에 `pairs/<screen>-<size>-<theme>-pair.png`, `app/` (sRGB), `raw/` (창 캡처 원본),
 `mockup/`, `logs/`, `index.md`가 생긴다. `index.md`는 모든 쌍과, 빠진 쌍의 이유를 적는다.
 
 종료 코드: 모든 쌍을 썼으면 0, 목업 렌더나 붙이기가 실패하면 1, 사용법이 틀렸거나 도구가 없으면
-2, 앱 창을 찾지 못했거나 캡처하지 못하면 3이다.
+2, 앱의 그림을 그리지 못했거나 캡처하지 못하면 3이다.
 
 ### 스크립트가 지키는 규칙
 
@@ -164,7 +183,7 @@ MOCKUP_DIR=/path/to/design-mockup .github/scripts/preview/side-by-side.sh --only
 
 `screens.tsv`는 화면마다 한 행이다: 이름, 앱 라우트, 추가 앱 환경 변수, 해시를 포함한 목업
 페이지, 목업 `localStorage`, 목업 동작. 화면이나 상태를 더하려면 행 하나를 더한다. 목업 칸이
-`-`인 행은 앱만 캡처하고 쌍을 만들지 않는다.
+`-`인 행은 앱만 그리고 쌍을 만들지 않는다.
 
 알려진 한계:
 
@@ -199,5 +218,6 @@ MOCKUP_DIR=/path/to/design-mockup .github/scripts/preview/side-by-side.sh --only
 경로가 `editor`인 행(`editor`, `editor-terminal`)에는 함수가 없다. 에디터는 Dioxus 트리를 담은 별도의 창이고, 미리보기는 compose-rust 함수
 하나를 그리기 때문이다.
 
-아직 없는 것: 이 항목들을 CI에서 PNG로 내보내는 작업. 툴킷의 내보내기가 아직 CI에서 돌지 않아서
-(compose-rust#1183), 짝 스크립트는 계속 창 캡처에서 앱 이미지를 가져온다 (#222).
+미리보기는 앱 자신의 테마(글꼴과 색)로 그리고, 크기마다 새로 켠 상태에서 시작한다.
+
+미리보기는 창 자체를 확인하지 않는다. 제목 띠, 창 단추, 포커스는 진짜 창에서 봐야 확인한 것이다.

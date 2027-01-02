@@ -1,19 +1,25 @@
 #!/usr/bin/env bash
-# Captures every client screen next to its mockup render and writes one joined image per
-# screen, size and theme (FR-L37, #222). macOS only for now: the capture uses screencapture,
-# CoreGraphics window ids and sips. On any other OS it stops with an error.
+# Draws every client screen next to its mockup render and writes one joined image per screen,
+# size and theme (FR-L37, #222). The app's half comes from one of two places:
+#   previews  a screen of the shell: its #[Preview] function, drawn to a PNG by
+#             compose-rust-preview without a window, on macOS and Linux
+#   windows   the editor (route `editor`), which is a window of its own: the running client's
+#             window, captured on macOS only (screencapture, CoreGraphics window ids, sips)
 #
 # usage: [MOCKUP_DIR=<mockup folder>] .github/scripts/preview/side-by-side.sh [options]
 #   --only <screen>[,<screen>]   only these rows of screens.tsv (may be repeated)
 #   --size <WxH|W>[,...]         only these sizes (default: 1440x900 1024x800 768x900 390x844)
 #   --theme <light|dark>[,...]   only these themes (default: light dark)
+#   --rows <previews|windows|all>  only the rows drawn that way (default: all)
 #   --list                       print the screen names and exit
 #
 # Environment:
 #   MOCKUP_DIR     the mockup folder (home.html, vcs.html, ...): docs/design/mockup in this
 #                  repository, as the CI job "Screen previews" passes it (#222). Without it the
-#                  run writes the app captures only (no mockup renders, no pairs).
-#   EMBER_APP_BIN  the client binary (default: ember-units/ember-client/target/debug/ember-app). Built with
+#                  run draws the app only (no mockup renders, no pairs).
+#   PREVIEW_TOOL   compose-rust-preview at the compose-rust rev that ember-client pins (default:
+#                  the one on PATH). It builds the client's unit tests, with cargo.
+#   EMBER_APP_BIN  the client binary for the windows (default: ember-units/ember-client/target/debug/ember-app). Built with
 #                  --features review-capture: no other build reads the EMBER_CR_* review hooks.
 #   OUT_DIR        output folder (default: .scratch/preview).
 #   CHROME_BIN     Chrome or Chromium for the mockup, not a headless shell (default: the
@@ -25,7 +31,7 @@
 #   KEEP_DATA=1    keep the run's EMBER_DATA_DIR folders (default: removed at the end).
 #
 # Output: $OUT_DIR/pairs/<screen>-<size>-<theme>-pair.png (app left, mockup right),
-# $OUT_DIR/app/ (captures converted to sRGB), $OUT_DIR/raw/ (captures as taken),
+# $OUT_DIR/app/ (sRGB), $OUT_DIR/raw/ (window captures as taken),
 # $OUT_DIR/mockup/, $OUT_DIR/logs/ and $OUT_DIR/index.md.
 #
 # Rules it keeps: the window is found by the window id of the app's own pid, never by
@@ -33,7 +39,7 @@
 # started are stopped, by pid.
 #
 # Exit status: 0 every pair written; 1 a pair is missing (mockup render or join failed);
-# 2 wrong usage or a missing tool; 3 an app window was not found or not captured.
+# 2 wrong usage or a missing tool; 3 an app picture was not drawn or not captured.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -47,14 +53,15 @@ ALL_SIZES="1440x900 1024x800 768x900 390x844"
 ALL_THEMES="light dark"
 
 die() { echo "error: $*" >&2; exit 2; }
-usage() { sed -n '2,36p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,42p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
-only="" sizes="" themes="" list=0
+only="" sizes="" themes="" rows="all" list=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --only) [[ $# -ge 2 ]] || die "--only needs a screen name"; only="$only ${2//,/ }"; shift 2 ;;
         --size) [[ $# -ge 2 ]] || die "--size needs a size"; sizes="$sizes ${2//,/ }"; shift 2 ;;
         --theme) [[ $# -ge 2 ]] || die "--theme needs light or dark"; themes="$themes ${2//,/ }"; shift 2 ;;
+        --rows) [[ $# -ge 2 ]] || die "--rows needs previews, windows or all"; rows="$2"; shift 2 ;;
         --list) list=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) die "unknown argument: $1 (see --help)" ;;
@@ -63,10 +70,17 @@ done
 
 [[ -f "$TABLE" ]] || die "screen table not found: $TABLE"
 
+case "$rows" in previews|windows|all) ;; *) die "--rows $rows: previews, windows or all" ;; esac
+
+# How the app's half of a row is made, from its route: the editor is a window of its own that
+# holds a Dioxus tree, and a preview draws one compose-rust function.
+kind_of() { if [[ "$1" == "editor" ]]; then echo windows; else echo previews; fi; }
+
 # The table's screen names, in order.
 names=""
-while IFS=$'\t' read -r n _rest; do
+while IFS=$'\t' read -r n route _rest; do
     case "$n" in ''|'#'*) continue ;; esac
+    [[ "$rows" == "all" || "$rows" == "$(kind_of "$route")" ]] || continue
     names="$names $n"
 done < "$TABLE"
 
@@ -75,10 +89,8 @@ if [[ $list -eq 1 ]]; then
     exit 0
 fi
 
-[[ "$(uname -s)" == "Darwin" ]] || die "side-by-side.sh runs on macOS only for now (this is $(uname -s))"
-
 for n in $only; do
-    case " $names " in *" $n "*) ;; *) die "--only $n: no such screen (see --list)" ;; esac
+    case " $names " in *" $n "*) ;; *) die "--only $n: no such screen among --rows $rows (see --list)" ;; esac
 done
 
 # --size takes WxH or the width alone.
@@ -104,19 +116,41 @@ done
 APP_ONLY=0
 if [[ -z "${MOCKUP_DIR:-}" ]]; then
     APP_ONLY=1
-    echo "mockup: MOCKUP_DIR is not set, so this run writes app captures only (no pairs)"
+    echo "mockup: MOCKUP_DIR is not set, so this run draws the app only (no pairs)"
 else
     [[ -d "$MOCKUP_DIR" ]] || die "MOCKUP_DIR is not a folder: $MOCKUP_DIR"
     MOCKUP_DIR="$(cd "$MOCKUP_DIR" && pwd)"
 fi
+
+wanted() {
+    case " $names " in *" $1 "*) ;; *) return 1 ;; esac
+    [[ -z "$only" ]] && return 0
+    case " $only " in *" $1 "*) return 0 ;; esac
+    return 1
+}
+
+# Only what the wanted rows need is asked for.
+need_previews=0 need_windows=0
+while IFS=$'\t' read -r n route _rest; do
+    case "$n" in ''|'#'*) continue ;; esac
+    wanted "$n" || continue
+    if [[ "$(kind_of "$route")" == "windows" ]]; then need_windows=1; else need_previews=1; fi
+done < "$TABLE"
+
+PREVIEW_TOOL="${PREVIEW_TOOL:-compose-rust-preview}"
 APP_BIN="${EMBER_APP_BIN:-$ROOT/ember-units/ember-client/target/debug/ember-app}"
-[[ -x "$APP_BIN" ]] || die "app binary not found or not executable: $APP_BIN (set EMBER_APP_BIN)"
-tools="osascript screencapture sips"
+tools=""
+[[ $need_previews -eq 0 ]] || tools="$tools $PREVIEW_TOOL cargo"
+if [[ $need_windows -eq 1 ]]; then
+    [[ "$(uname -s)" == "Darwin" ]] || die "the editor's window is captured on macOS only (this is $(uname -s)); use --rows previews"
+    [[ -x "$APP_BIN" ]] || die "app binary not found or not executable: $APP_BIN (set EMBER_APP_BIN)"
+    [[ -f "$SRGB" ]] || die "sRGB profile not found: $SRGB"
+    tools="$tools osascript screencapture sips"
+fi
 [[ $APP_ONLY -eq 1 ]] || tools="$tools uv"
 for tool in $tools; do
     command -v "$tool" >/dev/null 2>&1 || die "$tool is not on PATH"
 done
-[[ -f "$SRGB" ]] || die "sRGB profile not found: $SRGB"
 
 OUT_DIR="${OUT_DIR:-$ROOT/.scratch/preview}"
 mkdir -p "$OUT_DIR" || die "cannot create OUT_DIR: $OUT_DIR"
@@ -173,8 +207,6 @@ run_helper() {
     return "$rc"
 }
 
-wanted() { [[ -z "$only" ]] && return 0; case " $only " in *" $1 "*) return 0 ;; esac; return 1; }
-
 # Review hooks left in the caller's environment must not leak into the captures, and the app
 # must not reach a real server.
 for v in $(env | sed -n 's/^\(EMBER_CR_[A-Z_]*\)=.*/\1/p'); do unset "$v"; done
@@ -205,8 +237,41 @@ if [[ -s "$MOCK_JOBS" ]]; then
     fi
 fi
 
-# 2. App captures: one launch per screen, size and theme, each with its own data folder.
-no_window=0
+# 2. The app's half.
+no_picture=0
+
+# Draws the preview of one row at the sizes and themes that were asked for: one call of the tool,
+# which starts cargo once. The pictures are sRGB, so they go to app/ as they are.
+export_row() {
+    local name="$1" log="$OUT_DIR/logs/$1-preview.log" out="$DATA_ROOT/preview-$1" size theme base picture
+    local ident="${name//-/_}" args=()
+    # shellcheck disable=SC2086
+    set -- $picked_sizes; [[ $# -eq 1 ]] && args+=(--size "$1")
+    # shellcheck disable=SC2086
+    set -- $picked_themes; [[ $# -eq 1 ]] && args+=(--scheme "$1")
+    mkdir -p "$out"
+    (
+        cd "$ROOT/ember-units/ember-client" &&
+            exec env -u EMBER_SERVER_PEER EMBER_KEYSTORE=file "$PREVIEW_TOOL" export \
+                --preview "*::previews::$ident" --system cupertino --scale "$PAIR_SCALE" \
+                ${args[@]+"${args[@]}"} --out "$out"
+    ) > "$log" 2>&1 < /dev/null &
+    APP_PID=$!
+    wait "$APP_PID" || echo "preview $name: the tool failed, see $log" >&2
+    APP_PID=""
+    grep '^warning: .* was still moving' "$log" >&2 || true
+    for size in $picked_sizes; do
+        for theme in $picked_themes; do
+            base="$name-$size-$theme"
+            rm -f "$OUT_DIR/app/$base.png" "$OUT_DIR/pairs/$base-pair.png"
+            for picture in "$out"/*".previews.$ident@$size@"*"-$theme-cupertino.png"; do
+                [[ -s "$picture" ]] && mv "$picture" "$OUT_DIR/app/$base.png"
+            done
+        done
+    done
+}
+
+# Captures the client's window: one launch per size and theme, each with its own data folder.
 capture() {
     local name="$1" size="$2" theme="$3" route="$4" envs="$5"
     local base="$name-$size-$theme"
@@ -254,13 +319,21 @@ capture() {
 while IFS=$'\t' read -r name route envs murl mstore mact <&3; do
     case "$name" in ''|'#'*) continue ;; esac
     wanted "$name" || continue
+    kind="$(kind_of "$route")"
+    [[ "$kind" == "previews" ]] && export_row "$name"
     for size in $picked_sizes; do
         for theme in $picked_themes; do
             base="$name-$size-$theme"
-            capture "$name" "$size" "$theme" "$route" "$envs"
+            if [[ "$kind" == "windows" ]]; then
+                capture "$name" "$size" "$theme" "$route" "$envs"
+                log="$OUT_DIR/logs/$base.log"
+            else
+                STATUS="ok"; [[ -s "$OUT_DIR/app/$base.png" ]] || STATUS="not-drawn"
+                log="$OUT_DIR/logs/$name-preview.log"
+            fi
             if [[ "$STATUS" != "ok" ]]; then
-                no_window=$(( no_window + 1 ))
-                echo "FAIL $base app: $STATUS (log: $OUT_DIR/logs/$base.log)" >&2
+                no_picture=$(( no_picture + 1 ))
+                echo "FAIL $base app: $STATUS (log: $log)" >&2
             else
                 echo "OK   $base app"
             fi
@@ -300,10 +373,11 @@ INDEX="$OUT_DIR/index.md"
     echo
     echo "Written by \`.github/scripts/preview/side-by-side.sh\` (FR-L37) on $(date '+%Y-%m-%d %H:%M:%S')."
     if [[ $APP_ONLY -eq 1 ]]; then
-        echo "App captures only (\`$APP_BIN\`), converted to sRGB: MOCKUP_DIR was not set, so there are no pairs."
+        echo "The app only, in sRGB: MOCKUP_DIR was not set, so there are no pairs."
     else
-        echo "Left: the app (\`$APP_BIN\`), converted to sRGB. Right: the mockup (\`$MOCKUP_DIR\`)."
+        echo "Left: the app, in sRGB. Right: the mockup (\`$MOCKUP_DIR\`)."
     fi
+    echo "The editor is a capture of its window (\`$APP_BIN\`); every other screen is its preview, drawn without a window."
     echo "Pair images hold $PAIR_SCALE px per point. Logs are in \`logs/\`."
     echo
     echo "| Screen | Size | Theme | Pair | App | Mockup |"
@@ -340,11 +414,11 @@ while IFS=$'\t' read -r name size theme app mock; do
 done < "$ROWS"
 {
     echo
-    echo "Pairs: $pairs. Missing pairs: $missing. App only: $app_only. App captures that failed: $no_window."
+    echo "Pairs: $pairs. Missing pairs: $missing. App only: $app_only. App pictures that failed: $no_picture."
 } >> "$INDEX"
 
-echo "pairs: $pairs, missing: $missing, app only: $app_only, app captures failed: $no_window"
+echo "pairs: $pairs, missing: $missing, app only: $app_only, app pictures failed: $no_picture"
 echo "index: $INDEX"
-if [[ $no_window -gt 0 ]]; then exit 3; fi
+if [[ $no_picture -gt 0 ]]; then exit 3; fi
 if [[ $missing -gt 0 || $mock_rc -ne 0 || $join_rc -ne 0 ]]; then exit 1; fi
 exit 0

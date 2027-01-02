@@ -730,6 +730,7 @@ dependencies = [
  "fuser",
  "futures",
  "hex",
+ "jni",
  "keyring",
  "libc",
  "objc2-foundation",

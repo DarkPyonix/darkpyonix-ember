@@ -55,6 +55,10 @@ mkdir -p "$project"
 rm -rf "$project/buildSrc"
 cp -R android/buildSrc "$project/buildSrc"
 
+# The calls on the home screen's shortcuts, beside Ember's Activity (FR-L41.6, #1243).
+mkdir -p "$COMPOSE_RUST_ANDROID_KOTLIN_DIR/dev/darkpyonix/ember"
+cp android/HomeScreen.kt "$COMPOSE_RUST_ANDROID_KOTLIN_DIR/dev/darkpyonix/ember/HomeScreen.kt"
+
 # Lint in the generated project crashes in a release build (android/lint.xml says why).
 if [[ "$profile" == release ]]; then
     mkdir -p "$project/app"

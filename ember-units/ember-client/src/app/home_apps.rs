@@ -242,6 +242,7 @@ mod tests {
         assert!(include_str!("../../Dioxus.toml").contains(&format!("identifier = \"{PACKAGE}\"")));
         let (package, class) = ACTIVITY.rsplit_once('.').unwrap();
         let activity = include_str!("../../android/MainActivity.kt");
+        assert!(include_str!("../../android/HomeScreen.kt").contains(&format!("address.scheme == \"{SCHEME}\"")));
         assert!(activity.lines().any(|line| line == format!("package {package}")) && activity.contains(&format!("class {class} ")));
     }
 

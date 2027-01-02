@@ -724,7 +724,7 @@ pub fn PopoverMenuWith(
                         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(m.list_pad.0)) };
                         { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width(), {
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(m.list_pad.1)) };
-                            { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(0.0).weight(1.0), {
+                            { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
                                 PopRows(&menu, &m, &extra, on_dismiss, on_choose);
                             }) };
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(m.list_pad.1)) };
@@ -746,7 +746,7 @@ fn PopHead(kind: PopKind, head: &str, sub: Option<&str>, m: &PopMetrics) {
     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(m.head_pad.0)) };
     { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width(), {
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(m.head_pad.1)) };
-        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(0.0).weight(1.0), content = || match kind {
+        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), content = || match kind {
             PopKind::Mode => Label(head, Fs::Xs, Weight::Semibold, Some(paint(p.muted)), Some(1)),
             PopKind::Drop => {
                 Label(head, Fs::Md, Weight::Semibold, Some(paint(p.text)), Some(1));
@@ -816,7 +816,7 @@ fn PopPlainSheetBody(
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(m.list_pad.0)) };
         { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width(), {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(m.list_pad.1)) };
-            { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(0.0).weight(1.0), {
+            { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
                 PopRows(menu, m, extra, on_dismiss, on_choose);
             }) };
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(m.list_pad.1)) };
@@ -853,16 +853,16 @@ fn PopRowView(r: &PopRow, kind: PopKind, m: &PopMetrics, on_click: impl FnMut() 
                     super::shell::NavIcon(svg, icon_c.to_argb(), 16.0);
                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(m.row_gap)) };
                 }
-                // Zero wide and weighted, so a long description wraps instead of widening the row.
-                { use ::compose_rust::ui::Column; Column!(spacing = 2.0, modifier = Modifier::new().width(0.0).weight(1.0), {
+                // Weighted, so a long description wraps instead of widening the row.
+                { use ::compose_rust::ui::Column; Column!(spacing = 2.0, modifier = Modifier::new().weight(1.0), {
                     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(m.row_pad.0 - 2.0)) };
                     { use ::compose_rust::ui::Row; Row!(spacing = 6.0, alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-                        // With a badge the title is zero wide and weighted, so the badge keeps its
+                        // With a badge the title is weighted, so the badge keeps its
                         // own width at the row's end (the session model menu's one row squeezed
                         // 준비 중 to 준비... before), and the title wraps to a second line rather
                         // than being cut (review st, A FAIL 2: "실행 중인 세션의 모델은 바꿀 수..."
                         // in the 340 wide menu).
-                        let title_mod = if r.badge.is_some() { Modifier::new().width(0.0).weight(1.0) } else { Modifier::new() };
+                        let title_mod = if r.badge.is_some() { Modifier::new().weight(1.0) } else { Modifier::new() };
                         { use ::compose_rust::ui::Box; Box!(modifier = title_mod, {
                             if r.mono {
                                 MonoLabel(&r.title, Fs::Xs, Weight::Regular, Some(paint(title_c)));
@@ -1408,7 +1408,7 @@ pub fn NameThenPillFace(name: &str, fs: Fs, weight: Weight, color: Option<Paint>
 // Mirrors Compose `Text(text, fontSize, fontWeight, color, fontFamily, maxLines)` plus a trailing slot.
 #[allow(clippy::too_many_arguments)]
 pub fn NameThenPillLines(name: &str, fs: Fs, weight: Weight, color: Option<Paint>, mono: bool, lines: u32, gap: f32, pill: impl FnOnce()) {
-    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().weight(1.0).width(0.0), {
+    { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().weight(1.0), {
         { use ::compose_rust::ui::Box; Box!(alignment = Alignment::CenterStart, modifier = Modifier::new().weight_unfilled(1.0), {
             if mono {
                 MonoLine(name, fs, weight, color);

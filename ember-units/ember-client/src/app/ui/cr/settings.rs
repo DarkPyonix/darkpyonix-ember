@@ -139,9 +139,8 @@ pub fn SettingsContent() {
                 "Ember 에디터의 기본 단축키 체계를 선택합니다.",
                 || {
                     { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-                        // The choices wrap in the room the table button leaves: a zero width
-                        // keeps a weighted child from asking for its whole line first.
-                        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0).width(0.0), {
+                        // The choices wrap in the room the table button leaves.
+                        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
                             ChoiceRow(|| {
                                 for km in Keymap::ALL {
                                     let u = ui.clone();

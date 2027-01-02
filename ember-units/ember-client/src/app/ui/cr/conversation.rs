@@ -149,8 +149,8 @@ fn DiffLines(d: &tool_card::FileDiff, cap: usize) {
     let more = changed.len().saturating_sub(cap);
     { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width(), content = move || {
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(OUT_INSET)) };
-        // Zero wide and weighted, so a long line is cut at the card's edge and does not widen it.
-        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(0.0).weight(1.0), content = move || {
+        // Weighted, so a long line is cut at the card's edge and does not widen it.
+        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), content = move || {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(OUT_PAD_V)) };
             for (text, col) in shown.iter() {
                 Txt(
@@ -1778,7 +1778,7 @@ pub fn ShellGroupRow(
         if open {
             { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width(), content = move || {
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
-                { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().width(0.0).weight(1.0), content = move || {
+                { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().weight(1.0), content = move || {
                     for call in calls_owned.iter() {
                         TranscriptRow(
                             &sid,
@@ -2030,10 +2030,10 @@ pub fn TranscriptRow(
                     { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width(), content = move || {
                         // No asymmetric padding in the toolkit: spacers raise the sides.
                         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(pad_h - pad_v)) };
-                        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(0.0).weight(1.0), content = move || {
+                        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), content = move || {
                             { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
                                     NavIcon(ICON_SHIELD_SVG, p.text.to_argb(), 16.0);
-                                    { use ::compose_rust::ui::Box; Box!(alignment = Alignment::CenterStart, modifier = Modifier::new().width(0.0).weight(1.0), {
+                                    { use ::compose_rust::ui::Box; Box!(alignment = Alignment::CenterStart, modifier = Modifier::new().weight(1.0), {
                                         Label(&title, Fs::Md, Weight::Semibold, None, Some(1));
                                     }) };
                                     if state == ApprovalState::Pending {

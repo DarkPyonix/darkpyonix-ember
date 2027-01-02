@@ -1427,14 +1427,14 @@ impl Composer {
                 }
             }) };
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(1.0).fill_max_height().background(paint(p.line))) };
-        // `.mp-main`. Zero wide and weighted: it holds a scrolling list.
-        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(0.0).weight(1.0).fill_max_height(), {
+        // `.mp-main`: what the rail leaves.
+        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0).fill_max_height(), {
             // `.mp-top{padding:8px 12px}` around `.mp-search`: 40 high, a magnifier, the field
             // at 14 and a 1 dp blue underline (review K4).
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(SP[1])) };
             { use ::compose_rust::ui::Row; Row!(modifier = Modifier::new().fill_max_width(), {
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[2])) };
-                { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(0.0).weight(1.0), {
+                { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width().height(MODEL_SEARCH_H - 1.0), {
                             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[0])) };
                             NavIcon(super::shell::ICON_SEARCH_SVG, p.muted.to_argb(), 18.0);
@@ -1590,8 +1590,8 @@ fn ModelRow(o: &ModelOption, block: Option<&'static str>, chosen: bool, active: 
     { use ::compose_rust::ui::Box; Box!(modifier = modifier, alignment = Alignment::CenterStart, on_click = Some(on_click), focus_handle = handle, content = || {
         { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(m.row_pad.1)) };
-            // Zero wide and weighted, so a long name ends in an ellipsis.
-            { use ::compose_rust::ui::Column; Column!(spacing = 2.0, modifier = Modifier::new().width(0.0).weight(1.0), {
+            // Weighted, so a long name ends in an ellipsis.
+            { use ::compose_rust::ui::Column; Column!(spacing = 2.0, modifier = Modifier::new().weight(1.0), {
                 Label(&o.row_title(), Fs::Md, Weight::Semibold, None, Some(1));
                 { use ::compose_rust::ui::Row; Row!(spacing = SP[0], alignment = Alignment::CenterStart, {
                     NavIcon(harness_glyph(o.harness), harness_tint(o.harness), 16.0);
@@ -1825,7 +1825,7 @@ fn ComposerChip(c: ChipSpec<'_>, on_click: impl FnMut() + 'static) {
             NavIcon(c.icon, icon_color, 16.0);
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
             if given {
-                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().width(0.0).weight(1.0), {
+                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0), {
                     Label(c.text, Fs::Sm, Weight::Medium, Some(paint(ink)), Some(1));
                 }) };
             } else {
@@ -2322,9 +2322,9 @@ fn EffRowView(r: &crate::app::ui::home::EffRow, ui: &SharedUi) {
             // `min-width:0` on the column and `.ellipsis` on the name: both take what is left and
             // no width of their own, so a long member name is cut before the 토큰/작업 slot
             // instead of being drawn over it (capture of 2026-12-13, "demo-project-claude-code").
-            { use ::compose_rust::ui::Column; Column!(spacing = 4.0, modifier = Modifier::new().weight(1.0).width(0.0), {
+            { use ::compose_rust::ui::Column; Column!(spacing = 4.0, modifier = Modifier::new().weight(1.0), {
                 { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-                    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0).width(0.0), content = || Label(&r.name, Fs::Sm, Weight::Semibold, None, Some(1))) };
+                    { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0), content = || Label(&r.name, Fs::Sm, Weight::Semibold, None, Some(1))) };
                     Label(&eff_tokens_text(&r.tokens_per_task), Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1));
                 }) };
                 // `.hm-ebar`: the bar as long as its share of the most completed, the count after it.
@@ -3182,11 +3182,11 @@ mod tests {
 
     #[test]
     fn fr_l23_2_a_long_member_name_is_cut_before_the_tokens_slot() {
-        // The row's text column and the name's box are weighted with no width of their own.
+        // The row's text column and the name's box take what the slots beside them leave.
         let production = include_str!("home.rs").split("#[cfg(test)]").next().unwrap();
         let row = production.split("fn EffRowView(").nth(1).unwrap().split("\n}\n").next().unwrap();
-        assert!(row.contains("Column!(spacing = 4.0, modifier = Modifier::new().weight(1.0).width(0.0), {"), "{row}");
-        assert!(row.contains("Box!(modifier = Modifier::new().weight(1.0).width(0.0), content = || Label(&r.name, Fs::Sm, Weight::Semibold, None, Some(1)))"), "{row}");
+        assert!(row.contains("Column!(spacing = 4.0, modifier = Modifier::new().weight(1.0), {"), "{row}");
+        assert!(row.contains("Box!(modifier = Modifier::new().weight(1.0), content = || Label(&r.name, Fs::Sm, Weight::Semibold, None, Some(1)))"), "{row}");
     }
 
     #[test]

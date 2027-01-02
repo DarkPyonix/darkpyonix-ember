@@ -202,7 +202,7 @@ pub fn OwnerPreferencesRowsAs(owner: bool) {
 fn PrefRow(title: &str, hint: &str, control: impl FnOnce()) {
     let p = ember_theme().palette;
     { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0).width(0.0), {
+        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
             Label(title, Fs::Sm, Weight::Medium, Some(paint(p.text)), Some(1));
             Label(hint, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(2));
         }) };

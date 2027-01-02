@@ -2910,9 +2910,8 @@ struct TlRow {
 /// One lane's label (`.tl-lab`): the character, then a column of the title row (the lane's dot,
 /// the name and its pills) over the agent line. The name is the title row's one weighted part,
 /// unfilled (CSS `min-width:0` and `.ellipsis` on `.tl-lab b`): a long name, or one beside the
-/// 오케스트레이터 pill, is cut instead of widening the row. The column itself is `weight(1.0)`
-/// with `width(0.0)` (CSS `min-width:0`, as `components::NameThenPillLines`): without it the
-/// column kept its content's width, 26 dp more than the label column leaves beside the
+/// 오케스트레이터 pill, is cut instead of widening the row. The column itself is `weight(1.0)`:
+/// without it the column kept its content's width, 26 dp more than the label column leaves beside the
 /// character for "acme-scripted" and the pill, and the title was drawn over the character
 /// (real-server capture of 2026-12-13).
 fn TlLaneLabel(lane: &TlRow, project: &str, is_phone: bool, row_mod: Modifier) {
@@ -2925,7 +2924,7 @@ fn TlLaneLabel(lane: &TlRow, project: &str, is_phone: bool, row_mod: Modifier) {
                 return;
             }
             let lane = lane.clone();
-            { use ::compose_rust::ui::Column; Column!(spacing = 2.0, modifier = Modifier::new().weight(1.0).width(0.0), content = move || {
+            { use ::compose_rust::ui::Column; Column!(spacing = 2.0, modifier = Modifier::new().weight(1.0), content = move || {
                     let lane_h = lane.clone();
                     { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = 5.0, modifier = Modifier::new().fill_max_width(), content = move || {
                             let lane = &lane_h;
@@ -4191,7 +4190,7 @@ fn WebMenu(
         }
     };
     let mut footer = || {
-        { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().width(0.0).weight(1.0), {
+        { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().weight(1.0), {
             if let Some((member, project)) = active_member {
                 { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
                     Character(
@@ -7179,8 +7178,8 @@ mod tests {
             // The text column takes what the avatar leaves and never its content's own width.
             let column = row_kids[1];
             assert!(
-                column.4.iter().any(|m| m.starts_with("Weight")) && column.4.iter().any(|m| m == "Width(0.0)"),
-                "{name}: the text column is weighted with no width of its own: {:?}",
+                column.4.iter().any(|m| m.starts_with("Weight")),
+                "{name}: the text column is weighted: {:?}",
                 column.4
             );
             let title_row = kids(row_kids[1].0)[0];

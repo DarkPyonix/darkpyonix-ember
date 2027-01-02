@@ -267,9 +267,9 @@ pub async fn install(screen: WebScreen, mode: AppMode) -> Result<Vec<InstallReco
                 Err(WebSnapshotError::Api(e)) => return Err(AppError::Server(e.to_string())),
             }
         }
-        AppMode::Native => Content::Program(native_app::program(&api, &screen.id, native_app::POLL).await?),
+        AppMode::Native => Content::Program(native_app::program(api, &screen.id, native_app::POLL).await?),
     };
-    let icon = app_icon::of_screen(&api, &screen.id).await;
+    let icon = app_icon::of_screen(api, &screen.id).await;
     blocking(move || {
         let homes = app_install::current_homes()?;
         let place = Place::current(&homes);

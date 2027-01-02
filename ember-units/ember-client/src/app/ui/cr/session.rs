@@ -62,8 +62,9 @@ use super::components::{
     FieldOptions, IconButton, Label, OptionSheet, PickChip, Pill, PillTone, PopExtra, PopKind, PopMenu, PopRow, PopoverMenu, PopoverMenuWith, SearchField, Select, SheetFooter, Txt,
     WrapLabel, SEARCH_FIELD_H_COMPACT,
 };
+use super::transcript_list::{RowMemory, TranscriptList};
 use super::conversation::{
-    ConversationView, ICON_SEND_SVG, ICON_TERMINAL_SVG, TranscriptDisplayRow,
+    ConversationView, ICON_SEND_SVG, ICON_TERMINAL_SVG,
 };
 use super::drawn_picture::DrawnPicture;
 use super::notice;
@@ -1284,8 +1285,7 @@ pub fn PaneTranscript(session: &str, agent: &str) {
     let p = ember_theme().palette;
     let sid = session.to_string();
     let agent_name = agent.to_string();
-    let expanded = remember_with_key(sid.clone(), || mutable_state_of(HashSet::<String>::new()));
-    let answering = remember_with_key(sid.clone(), || mutable_state_of(HashSet::<String>::new()));
+    let memory = remember_with_key(sid.clone(), RowMemory::new);
     // The name of the member's computer, for the approval card's title (#536: a pane's card
     // read 이 컴퓨터에서 because no name was passed).
     let computer = remember_with_key(format!("{sid}:pane-computer"), || mutable_state_of(None::<String>));
@@ -1305,10 +1305,6 @@ pub fn PaneTranscript(session: &str, agent: &str) {
     };
     let count = items.len();
 
-    // Follow the newest message with the toolkit's scroll state (compose-rust#385, closed).
-    let scroll = cu::remember_scroll_state();
-    FollowNewest(scroll.clone(), sid.clone());
-
     { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().weight(1.0), content = move || {
             if count == 0 {
                 { use ::compose_rust::ui::Box; Box!(alignment = Alignment::Center, modifier = Modifier::new().fill_max_width().fill_max_height(), {
@@ -1321,21 +1317,15 @@ pub fn PaneTranscript(session: &str, agent: &str) {
                         );
                     }) };
             } else {
-                let items_c = crate::app::ui::conversation::group_shell_calls(&items);
-                let a2ui_c = super::a2ui_view::A2uiTurns::for_view(&sid, &items);
-                let sid_c = sid.clone();
-                let agent_c = agent_name.clone();
-                let exp_c = expanded;
-                let ans_c = answering;
-                let computer_c = computer_name.clone();
-                { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(scroll_state = &scroll, modifier = Modifier::new().fill_max_width().fill_max_height(), content = move || {
-                        { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width().padding(SP[1]), content = move || {
-                                for item in items_c.iter() {
-                                    TranscriptDisplayRow(&sid_c, &agent_c, item, &exp_c, &ans_c, computer_c.as_deref(), true, &a2ui_c);
-                                }
-                                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(12.0)) };
-                            }) };
-                    }) };
+                TranscriptList(
+                    &sid,
+                    &agent_name,
+                    crate::app::ui::conversation::group_shell_calls(&items),
+                    memory,
+                    computer_name.clone(),
+                    true,
+                    super::a2ui_view::A2uiTurns::for_view(&sid, &items, memory.surfaces),
+                );
             }
         }) };
 }

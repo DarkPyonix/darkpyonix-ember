@@ -703,6 +703,9 @@ pub struct RegisterCli {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server_path: Option<String>,
     pub kind_detail: &'static str,
+    /// Where the CLI serves its page (FR-S21.1); a skill has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web: Option<CliWeb>,
 }
 
 /// `POST /api/tools/integrations` (owner only): register an integration on a connection the server
@@ -1640,6 +1643,13 @@ impl Api {
     pub async fn register_cli(&self, body: &RegisterCli) -> ApiResult<()> {
         let body = serde_json::to_value(body).expect("RegisterCli serialises");
         Self::check(self.send(Method::POST, "/tools/clis", Some(body)).await?)?;
+        Ok(())
+    }
+
+    /// Set where a registered CLI serves its page, or remove it (owner only, FR-S21.1).
+    pub async fn set_cli_web(&self, id: &str, web: Option<&CliWeb>) -> ApiResult<()> {
+        let body = serde_json::to_value(web).expect("CliWeb serialises");
+        Self::check(self.send(Method::PUT, &format!("/tools/clis/{}/web", seg(id)), Some(body)).await?)?;
         Ok(())
     }
 
@@ -5097,6 +5107,7 @@ mod tools_tests {
             command: "pdf".into(),
             server_path: Some("/srv/skills/pdf".into()),
             kind_detail: "skill",
+            web: None,
         };
         assert_eq!(
             serde_json::to_value(&skill).unwrap(),

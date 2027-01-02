@@ -970,6 +970,9 @@ fn AccessSheet(
                 if let Some(recs) = &recs {
                     RecSkillsBox(Some(recs.as_slice()), Some(entry), register);
                 }
+                if target.kind == ToolKind::Cli && !is_skill(target.kind, entry) {
+                    CliWebBox(entry, editable, sample, catalog, error);
+                }
                 if !editable {
                     Label(READ_ONLY_NOTE, Fs::Sm, Weight::Medium, Some(paint(p.orange.strong)), Some(2));
                 }
@@ -1116,6 +1119,78 @@ fn RecSkillsBox(recs: Option<&[RecSkill]>, cli: Option<&ToolEntry>, register: Op
     }) };
 }
 
+/// 웹 화면 in a CLI's access sheet (FR-S21.1 (4)): the page's address, 창으로 열기 while its port
+/// listens or the line that says why it does not open, and for the owner the address field.
+fn CliWebBox(entry: &ToolEntry, editable: bool, sample: bool, catalog: MutableState<Load>, error: MutableState<Option<String>>) {
+    let p = ember_theme().palette;
+    let why = remember(crate::app::web_window::unavailable);
+    let start = entry.web.as_ref().map(web_address_text).unwrap_or_default();
+    let text = {
+        let start = start.clone();
+        remember_with_key(format!("{}:web", entry.id), move || mutable_state_of(start))
+    };
+    let bad = web_address(&text.get()).is_err();
+    { use ::compose_rust::ui::Column; Column!(spacing = 6.0, modifier = Modifier::new()
+            .fill_max_width()
+            .background(paint(p.surface_2))
+            .squircle(CORNER_MD)
+            .padding_xy(SP[3], SP[2]), {
+        Label(WEB_HEAD, Fs::Md, Weight::Semibold, None, Some(1));
+        match &entry.web {
+            None => Label(WEB_NONE, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None),
+            Some(web) => {
+                Label(&web_address_text(web), Fs::Sm, Weight::Medium, None, Some(1));
+                if let Some(screen) = &web.screen {
+                    let target = crate::app::web_window::Target { screen: screen.clone(), title: entry.name.clone(), session: None };
+                    AppButton(crate::app::web_window::OPEN_ROW, None, ButtonKind::Default, true, why.is_none(), false, move || {
+                        crate::app::web_window::open_or_notice(target.clone())
+                    });
+                    if let Some(why) = why {
+                        Label(why, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
+                    }
+                } else {
+                    Label(WEB_IDLE, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
+                    AppButton(WEB_CHECK, None, ButtonKind::Default, true, true, false, move || load(catalog, sample));
+                }
+            }
+        }
+        if editable {
+            Label(FIELD_WEB, Fs::Sm, Weight::Regular, Some(paint(p.text_2)), Some(1));
+            EmberField(FieldOptions {
+                fill_max_width: true,
+                placeholder: FIELD_WEB_EXAMPLE.to_string(),
+                text: Some(start),
+                label: Some(FIELD_WEB),
+                on_value_change: Some(Box::new(move |t| text.set(t))),
+                ..Default::default()
+            });
+            if bad {
+                Label(WEB_BAD, Fs::Xs, Weight::Regular, Some(paint(p.red.strong)), None);
+            }
+            let id = entry.id.clone();
+            AppButton(WEB_SAVE, None, ButtonKind::Default, true, !bad, false, move || {
+                let Ok(web) = web_address(&text.get_untracked()) else { return };
+                save_cli_web(catalog, error, id.clone(), web, sample);
+            });
+        }
+        Label(WEB_NOTE, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
+    }) };
+}
+
+/// Set CLI `id`'s page, or remove it (FR-S21.1 (3)). The demo changes its sample list.
+fn save_cli_web(catalog: MutableState<Load>, error: MutableState<Option<String>>, id: String, web: Option<CliWeb>, sample: bool) {
+    if sample {
+        if let Load::Ready(mut c) = catalog.get_untracked() {
+            if let Some(cli) = c.clis.iter_mut().find(|t| t.id == id) {
+                cli.web = web;
+            }
+            catalog.set(Load::Ready(c));
+        }
+        return;
+    }
+    send_owner_call(catalog, error, WEB_SAVE_FAILED, move |api: crate::core::api::Api| async move { api.set_cli_web(&id, web.as_ref()).await });
+}
+
 /// The register sheet (mockup `tlAddOpen`, `#cli/add`), owner only: the head with the CLI or
 /// skill tile, the CLI / Skill switch, the chosen kind's fields and line, for a CLI the 추천 스킬
 /// box, and 취소 and 등록. 등록 sends `POST /api/tools/clis` (FR-S18a) and reads the list again;
@@ -1128,6 +1203,7 @@ fn RegisterSheet(catalog: MutableState<Load>, error: MutableState<Option<String>
     let skill = remember(|| mutable_state_of(false));
     let command = remember(|| mutable_state_of(String::new()));
     let path = remember(|| mutable_state_of(String::new()));
+    let web = remember(|| mutable_state_of(String::new()));
     let pre = prefill.get();
     let is_skill = pre.is_some() || skill.get();
     let close = {
@@ -1178,6 +1254,10 @@ fn RegisterSheet(catalog: MutableState<Load>, error: MutableState<Option<String>
                     } else {
                         field(FIELD_COMMAND, "gh", command);
                         field(FIELD_PATH, "/opt/homebrew/bin/gh", path);
+                        field(FIELD_WEB, FIELD_WEB_EXAMPLE, web);
+                        if web_address(&web.get()).is_err() {
+                            Label(WEB_BAD, Fs::Xs, Weight::Regular, Some(paint(p.red.strong)), None);
+                        }
                         Label(ADD_CLI_INTRO, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
                         RecSkillsBox(None, None, None);
                     }
@@ -1191,7 +1271,7 @@ fn RegisterSheet(catalog: MutableState<Load>, error: MutableState<Option<String>
                     AppButton(REGISTER, None, ButtonKind::Primary, true, true, false, move || {
                         let body = match &pf {
                             Some(pf) => skill_registration(pf, &pth.get_untracked()),
-                            None => registration(is_skill, &cmd.get_untracked(), &pth.get_untracked()),
+                            None => registration(is_skill, &cmd.get_untracked(), &pth.get_untracked(), &web.get_untracked()),
                         };
                         if let Some(body) = body {
                             register(c, e, body, sample);
@@ -1214,6 +1294,7 @@ fn register(catalog: MutableState<Load>, error: MutableState<Option<String>>, bo
                 name: body.name.clone(),
                 detail: body.server_path.clone(),
                 kind_detail: Some(body.kind_detail.to_string()),
+                web: body.web.clone(),
                 ..Default::default()
             });
             catalog.set(Load::Ready(c));
@@ -1310,7 +1391,7 @@ fn IntegrationSheet(catalog: MutableState<Load>, error: MutableState<Option<Stri
             }
             return true;
         }
-        send_registration(catalog, error, move |api: crate::core::api::Api| async move { api.register_integration(&req).await.map(|_| ()) });
+        send_owner_call(catalog, error, REGISTER_FAILED, move |api: crate::core::api::Api| async move { api.register_integration(&req).await.map(|_| ()) });
         true
     });
 }
@@ -1348,21 +1429,21 @@ fn McpSheet(catalog: MutableState<Load>, error: MutableState<Option<String>>, op
             }
             return true;
         }
-        send_registration(catalog, error, move |api: crate::core::api::Api| async move { api.register_mcp(&req).await });
+        send_owner_call(catalog, error, REGISTER_FAILED, move |api: crate::core::api::Api| async move { api.register_mcp(&req).await });
         true
     });
 }
 
-/// Send one registration, then read the list again; a refusal says so (an owner refusal also opens
-/// the owner claim again).
-fn send_registration<F, Fut>(catalog: MutableState<Load>, error: MutableState<Option<String>>, call: F)
+/// Send one owner call, then read the list again; a refusal says so after `failed` (an owner
+/// refusal also opens the owner claim again).
+fn send_owner_call<F, Fut>(catalog: MutableState<Load>, error: MutableState<Option<String>>, failed: &'static str, call: F)
 where
     F: FnOnce(crate::core::api::Api) -> Fut,
     Fut: std::future::Future<Output = crate::core::api::ApiResult<()>> + Send + 'static,
 {
     error.set(None);
     let Some(s) = try_services() else {
-        error.set(Some(REGISTER_FAILED.to_string()));
+        error.set(Some(failed.to_string()));
         return;
     };
     let work = call(s.client.api().clone());
@@ -1861,6 +1942,58 @@ mod tests {
         AccessSheet(&entry, &target, &sample_dir(), true, true, recs, None, c, err, sheet);
     }
 
+    /// The 웹 화면 box of a CLI that serves `web`, as the owner (`editable`) or another member.
+    fn web_box(web: Option<CliWeb>, editable: bool) {
+        let c = remember(|| mutable_state_of(Load::Ready(crate::app::demo::tools_catalog())));
+        let err = remember(|| mutable_state_of(None::<String>));
+        let entry = ToolEntry { id: "jupyter".into(), name: "jupyter".into(), web, ..Default::default() };
+        CliWebBox(&entry, editable, true, c, err);
+    }
+
+    fn lab(screen: Option<&str>) -> Option<CliWeb> {
+        Some(CliWeb { port: 8888, path: "/lab".into(), screen: screen.map(str::to_string) })
+    }
+
+    #[Composable]
+    fn web_listening_member() {
+        web_box(lab(Some("cli-jupyter")), false);
+    }
+
+    #[Composable]
+    fn web_idle_member() {
+        web_box(lab(None), false);
+    }
+
+    #[Composable]
+    fn web_none_owner() {
+        web_box(None, true);
+    }
+
+    #[test]
+    fn fr_s21_1_a_clis_sheet_opens_its_page_or_says_why_not() {
+        let _guard = crate::app::services::test_guard();
+        let listening = text_of(web_listening_member);
+        for want in [WEB_HEAD, "8888/lab", crate::app::web_window::OPEN_ROW] {
+            assert!(listening.contains(want), "{want}: {listening}");
+        }
+        assert!(!listening.contains(WEB_IDLE) && !listening.contains(WEB_SAVE), "only the owner edits: {listening}");
+        let idle = text_of(web_idle_member);
+        assert!(idle.contains("8888/lab") && idle.contains(WEB_IDLE) && idle.contains(WEB_CHECK), "{idle}");
+        assert!(!idle.contains(crate::app::web_window::OPEN_ROW), "{idle}");
+        let none = text_of(web_none_owner);
+        for want in [WEB_NONE, FIELD_WEB, WEB_SAVE] {
+            assert!(none.contains(want), "{want}: {none}");
+        }
+    }
+
+    #[test]
+    fn fr_s21_1_the_box_is_in_a_clis_sheet_and_not_in_a_skills() {
+        let _guard = crate::app::services::test_guard();
+        compose_rust::window::reset_window_size();
+        assert!(text_of(gh_sheet_probe).contains(WEB_NONE));
+        assert!(!text_of(skill_sheet_probe).contains(WEB_NONE));
+    }
+
     #[Composable]
     fn gh_sheet_probe() {
         cli_sheet("gh");
@@ -2063,7 +2196,7 @@ mod tests {
         let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let text = text_of(register_probe);
-        for want in [ADD_LABEL, ADD_SUBTITLE, PILL_CLI, PILL_SKILL, FIELD_COMMAND, FIELD_PATH, ADD_CLI_INTRO, REC_SKILLS_HEAD, REC_SKILLS_NOTE, CANCEL, REGISTER] {
+        for want in [ADD_LABEL, ADD_SUBTITLE, PILL_CLI, PILL_SKILL, FIELD_COMMAND, FIELD_PATH, FIELD_WEB, ADD_CLI_INTRO, REC_SKILLS_HEAD, REC_SKILLS_NOTE, CANCEL, REGISTER] {
             assert!(text.contains(want), "{want}: {text}");
         }
         // Nothing is reported before a CLI is registered, so the box lists nothing.

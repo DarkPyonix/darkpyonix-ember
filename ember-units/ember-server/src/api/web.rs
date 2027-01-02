@@ -163,6 +163,12 @@ pub(crate) fn upsert_cli_screen(conn: &Connection, cli: &str, title: &str) -> ru
     Ok(())
 }
 
+/// Forget CLI `cli`'s screen: its page's address was removed (FR-S21.1 (3)).
+pub(crate) fn remove_cli_screen(conn: &Connection, cli: &str) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM web_screens WHERE id = ?1", [cli_screen_id(cli)])?;
+    Ok(())
+}
+
 // ---- errors --------------------------------------------------------------------------------
 
 /// A refused or failed call: the status and the `{error, code}` body.

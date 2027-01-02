@@ -72,9 +72,10 @@ path.write_text(image)
 path.chmod(path.stat().st_mode | stat.S_IXUSR)
 with zipfile.ZipFile(out / "dev.darkpyonix.ember-9.8.7-linux-x64-full.nupkg", "w") as z:
     z.writestr("lib/app/dev.darkpyonix.ember.AppImage", image)
-# What a release also uploads: older packages, deltas, the feed and checksums.
+# What a release also uploads: older packages, deltas, the feed, checksums and the function names.
 for name in ("dev.darkpyonix.ember-9.8.6-win-x64-full.nupkg", "dev.darkpyonix.ember-9.8.7-win-x64-delta.nupkg",
-             "releases.win-x64.json", "Ember-9.8.7-macos-arm64.dmg.sha256"):
+             "releases.win-x64.json", "Ember-9.8.7-macos-arm64.dmg.sha256",
+             "ember-app-v9.8.7-linux-x86_64-symbols.tar.gz"):
     (out / name).write_text("not opened")
 P
 pack() { rm -rf "$work/dist"; python3 "$work/pack.py" "$work/dist" "$@"; }

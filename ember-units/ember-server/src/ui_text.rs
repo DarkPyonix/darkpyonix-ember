@@ -13,7 +13,7 @@ const WORDS: usize = 16;
 /// The character, length and language of a line that opens a fenced block.
 fn opens(line: &str) -> Option<(char, usize, &str)> {
     let line = line.trim_start();
-    let mark = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let mark = line.chars().next().filter(|c| matches!(*c, '`' | '~'))?;
     let info = line.trim_start_matches(mark);
     let len = line.len() - info.len();
     (len >= 3 && !(mark == '`' && info.contains('`'))).then(|| (mark, len, info.split_whitespace().next().unwrap_or("")))

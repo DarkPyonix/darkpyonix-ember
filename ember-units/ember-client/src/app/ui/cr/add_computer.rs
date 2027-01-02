@@ -18,7 +18,7 @@ use compose_rust::runtime::{delay, launched_effect, mutable_state_of, MutableSta
 use compose_rust::ui::Modifier;
 use std::time::Duration;
 
-use super::components::{copy_notice, AppButton, ButtonKind, EmberField, EmberSheet, FieldOptions, Label, Pill, SheetFooter, COPY_LABEL};
+use super::components::{copy_notice, AppButton, ButtonKind, EmberField, EmberSheetSized, FieldOptions, Label, Pill, SheetFooter, COPY_LABEL, SHEET_WIDTH_DEFAULT};
 use super::notice;
 use super::theme::*;
 use crate::app::model::now_ms;
@@ -754,7 +754,7 @@ pub fn AddComputerSheet(ui: &AddUi) {
     // FR-L32.1 (#876, #878, compose-rust#778, v0.0.11): the body is capped at the room left by
     // the header and footer (`Modifier::max_height`), so a short step is only as tall as its
     // rows and a long one scrolls inside the cap with the footer on screen.
-    EmberSheet("컴퓨터 추가", ui.open.get(), close.clone(), None, || {
+    EmberSheetSized("컴퓨터 추가", ui.open.get(), SHEET_WIDTH_DEFAULT, false, close.clone(), None, || {
         { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().max_height(body_h), content = || AddBody(ui, sample)) };
         SheetFooter(|| {
             AppButton("닫기", None, ButtonKind::Default, true, true, false, close.clone());

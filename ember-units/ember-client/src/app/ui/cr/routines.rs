@@ -47,7 +47,7 @@ use crate::app::ui::home::{
     model_catalog, modes_for, project_options, DEFAULT_PROJECT, Harness, Selection,
 };
 use super::components::{
-    pill_colors, pill_metrics, pressable_on, AppButton, BackButton, ButtonKind, EmberCard, EmberField, EmberSheet, InsetPanel, SearchField,
+    pill_colors, pill_metrics, pressable_on, AppButton, BackButton, ButtonKind, EmberCard, EmberField, EmberSheetFooted, EmberSheetSized, SHEET_WIDTH_DEFAULT, InsetPanel, SearchField,
     ChoiceRow, CloseButton, FieldOptions, Label, MonoLabel, NamedClickable, NamedClickableOn, NamedDisabled, NamedSelect, Pill, PillTone, SheetFooter,
 };
 use super::characters::{CharState, Character};
@@ -1258,25 +1258,24 @@ modifier = pressable_on(
         let asked = pending_leave
             .get()
             .or_else(|| try_services().and_then(|s| s.ui.routine_pending_leave.get()));
-        EmberSheet("변경 사항", asked.is_some(), keep, None, || {
+        EmberSheetFooted("변경 사항", asked.is_some(), keep, || {
             { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[4]), {
                 Label(ROUTINE_DISCARD_QUESTION, Fs::Md, Weight::Regular, None, Some(3));
             }) };
-            SheetFooter(|| {
-                AppButton("계속 편집", None, ButtonKind::Default, true, true, false, keep);
-                let (c, perform) = (pending_leave, perform);
-                AppButton("버리기", None, ButtonKind::Primary, true, true, false, move || {
-                    let next = c.get().or_else(|| {
-                        try_services().and_then(|s| s.ui.routine_pending_leave.get())
-                    });
-                    c.set(None);
-                    if let Some(svc) = try_services() {
-                        svc.ui.routine_pending_leave.set(None);
-                    }
-                    if let Some(l) = next {
-                        perform(l);
-                    }
+        }, || {
+            AppButton("계속 편집", None, ButtonKind::Default, true, true, false, keep);
+            let (c, perform) = (pending_leave, perform);
+            AppButton("버리기", None, ButtonKind::Primary, true, true, false, move || {
+                let next = c.get().or_else(|| {
+                    try_services().and_then(|s| s.ui.routine_pending_leave.get())
                 });
+                c.set(None);
+                if let Some(svc) = try_services() {
+                    svc.ui.routine_pending_leave.set(None);
+                }
+                if let Some(l) = next {
+                    perform(l);
+                }
             });
         });
     }
@@ -2467,7 +2466,7 @@ pub(super) fn RoutineForm(
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[1])) };
         }
     };
-    EmberSheet(title, true, on_close.clone(), wraps.then_some(&mut header_actions as &mut dyn FnMut()), move || {
+    EmberSheetSized(title, true, SHEET_WIDTH_DEFAULT, false, on_close.clone(), wraps.then_some(&mut header_actions as &mut dyn FnMut()), move || {
             let fields = || {
                 { use ::compose_rust::ui::Column; Column!(spacing = SP[3], modifier = Modifier::new().fill_max_width().padding(SP[4]), content = || FormFields(&ctx)) };
             };

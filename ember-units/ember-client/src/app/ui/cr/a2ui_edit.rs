@@ -10,7 +10,7 @@ use compose_rust::runtime::{mutable_state_of, remember_with_key};
 use compose_rust::ui::Modifier;
 use compose_rust::{SpaceRole, TypeRole};
 
-use super::components::{AppButton, ButtonKind, EmberField, EmberSheet, FieldOptions, Label, SheetFooter};
+use super::components::{AppButton, ButtonKind, EmberField, EmberSheetFooted, FieldOptions, Label};
 use super::theme::*;
 use crate::app::a2ui::Surface;
 
@@ -45,7 +45,7 @@ pub fn A2uiEditSheet(initial_json: String, on_apply: impl Fn(String) + 'static, 
         let on_cancel = on_cancel.clone();
         move || on_cancel()
     };
-    EmberSheet("UI 편집", true, close.clone(), None, || {
+    EmberSheetFooted("UI 편집", true, close.clone(), || {
         { use ::compose_rust::ui::Column; Column!(space_role = SpaceRole::Md, modifier = Modifier::new().fill_max_width().padding(SP[4]), {
             let v = text;
             let e = error;
@@ -67,19 +67,18 @@ pub fn A2uiEditSheet(initial_json: String, on_apply: impl Fn(String) + 'static, 
                 Label(&message, Fs::Xs, Weight::Regular, Some(paint(p.red.strong)), Some(4));
             }
         }) };
-        SheetFooter(|| {
-            AppButton("취소", None, ButtonKind::Default, true, true, false, close);
-            let initial = initial_json.clone();
-            let apply = on_apply.clone();
-            AppButton("적용", None, ButtonKind::Primary, true, true, false, move || {
-                match check_edit(&initial, &text.get_untracked()) {
-                    Ok(edited) => {
-                        error.set(None);
-                        apply(edited);
-                    }
-                    Err(message) => error.set(Some(message)),
+    }, || {
+        AppButton("취소", None, ButtonKind::Default, true, true, false, close);
+        let initial = initial_json.clone();
+        let apply = on_apply.clone();
+        AppButton("적용", None, ButtonKind::Primary, true, true, false, move || {
+            match check_edit(&initial, &text.get_untracked()) {
+                Ok(edited) => {
+                    error.set(None);
+                    apply(edited);
                 }
-            });
+                Err(message) => error.set(Some(message)),
+            }
         });
     });
 }

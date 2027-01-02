@@ -13,7 +13,7 @@ use compose_rust::ui::Modifier;
 use compose_rust::{Alignment, ShapeRole};
 
 use super::channels::Feed;
-use super::components::{AppButton, ButtonKind, EmberField, EmberSheet, FieldOptions, FilterChip, Label, NamedClickable, SheetFooter};
+use super::components::{AppButton, ButtonKind, EmberField, EmberSheetFooted, FieldOptions, FilterChip, Label, NamedClickable};
 use super::notice;
 use super::theme::*;
 use crate::app::ui::channels::{
@@ -239,7 +239,7 @@ pub(super) fn NewChannelSheet(st: &NewChannelState, rooms: &[Room], feed: Option
     let failure = st.failure.get();
     let sheet_open = st.open.get();
 
-    EmberSheet("새 채널", sheet_open, request_close.clone(), None, || {
+    EmberSheetFooted("새 채널", sheet_open, request_close.clone(), || {
         { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), {
             { use ::compose_rust::ui::Column; Column!(spacing = SP[3], modifier = Modifier::new().fill_max_width().padding(SP[4]), {
                 // Name.
@@ -310,17 +310,16 @@ pub(super) fn NewChannelSheet(st: &NewChannelState, rooms: &[Room], feed: Option
                 }
             }) };
         }) };
-        SheetFooter(|| {
-            AppButton("취소", None, ButtonKind::Default, true, !busy, false, request_close.clone());
-            let (s2, f2, o2) = (st.clone(), feed.clone(), *open);
-            let (rooms2, agents2) = (rooms.to_vec(), agents.clone());
-            AppButton(if busy { "만드는 중" } else { "만들기" }, None, ButtonKind::Primary, true, valid, false, move || {
-                if s2.review {
-                    notice::post(DEMO_NO_CREATE);
-                } else if let Some(f) = &f2 {
-                    create(&s2, f, &o2, &rooms2, &agents2);
-                }
-            });
+    }, || {
+        AppButton("취소", None, ButtonKind::Default, true, !busy, false, request_close.clone());
+        let (s2, f2, o2) = (st.clone(), feed.clone(), *open);
+        let (rooms2, agents2) = (rooms.to_vec(), agents.clone());
+        AppButton(if busy { "만드는 중" } else { "만들기" }, None, ButtonKind::Primary, true, valid, false, move || {
+            if s2.review {
+                notice::post(DEMO_NO_CREATE);
+            } else if let Some(f) = &f2 {
+                create(&s2, f, &o2, &rooms2, &agents2);
+            }
         });
     });
     // The unsaved-changes question (FR-L26 pattern): 닫기 leaves, 계속 편집 goes back.
@@ -329,15 +328,14 @@ pub(super) fn NewChannelSheet(st: &NewChannelState, rooms: &[Room], feed: Option
             let c = st.confirm;
             move || c.set(false)
         };
-        EmberSheet("변경 사항", st.confirm.get() && sheet_open, keep, None, || {
+        EmberSheetFooted("변경 사항", st.confirm.get() && sheet_open, keep, || {
             { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width().padding(SP[4]), {
                 Label(DISCARD_QUESTION, Fs::Md, Weight::Regular, None, Some(3));
             }) };
-            SheetFooter(|| {
-                AppButton("계속 편집", None, ButtonKind::Default, true, true, false, keep);
-                let s = st.clone();
-                AppButton("닫기", None, ButtonKind::Primary, true, true, false, move || s.close());
-            });
+        }, || {
+            AppButton("계속 편집", None, ButtonKind::Default, true, true, false, keep);
+            let s = st.clone();
+            AppButton("닫기", None, ButtonKind::Primary, true, true, false, move || s.close());
         });
     }
 }

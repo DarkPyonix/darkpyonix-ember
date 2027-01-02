@@ -16,7 +16,7 @@ use compose_rust::ui::Modifier;
 use compose_rust::{ColorRole, Paint, SpaceRole, TypeRole};
 
 use super::components::{
-    AppButton, ButtonKind, EmberField, EmberSheet, FieldOptions, Label, NamedSelect, Select,
+    AppButton, ButtonKind, EmberField, EmberSheetSized, FieldOptions, Label, NamedSelect, Select, SHEET_WIDTH_DEFAULT,
     SheetFooter, Txt,
 };
 use super::notice;
@@ -400,7 +400,7 @@ fn NewSessionForm(preset: &str) {
         super::components::sheet_body_max_height(w.width_dp, w.height_dp, false, 60.0 + 65.0)
             .min(900.0)
     };
-    EmberSheet("새 세션", true, close, None, || {
+    EmberSheetSized("새 세션", true, SHEET_WIDTH_DEFAULT, false, close, None, || {
         // A long form on a short window scrolls inside the dialog.
         { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().height(body_height), {
             { use ::compose_rust::ui::Column; Column!(space_role = SpaceRole::Md, modifier = Modifier::new().fill_max_width().padding(SP[4]), {

@@ -203,8 +203,11 @@ fn draw_svg(bytes: &[u8]) -> Option<RgbaImage> {
         resolve_data: Box::new(|_, _, _, _| None),
         resolve_string: Box::new(|_, _, _| None),
     };
-    let resolvers = usvg::Resolvers { image_href: none };
-    let tree = usvg::Tree::from_data(bytes, &usvg::Options::default(), &resolvers).ok()?;
+    // The default font resolver holds no font.
+    let resolvers = usvg::Resolvers { image_href: none, ..Default::default() };
+    // Read as text: from bytes the parser would also unpack a gzip file, past the limit above.
+    let text = std::str::from_utf8(bytes).ok()?;
+    let tree = usvg::Tree::from_str(text, &usvg::Options::default(), &resolvers).ok()?;
     let (w, h) = (tree.size().width(), tree.size().height());
     let side = WANTED as f32;
     let scale = side / w.max(h);

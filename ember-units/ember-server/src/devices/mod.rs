@@ -75,11 +75,13 @@ pub struct Devices {
     /// Locked while the gate is changed, so a removal cannot fall between reading the table and
     /// filling a new gate from it.
     gate: Mutex<Option<PeerGate>>,
+    /// Called with every device that is removed, by hand or by a hub sync.
+    on_removed: Mutex<Vec<Box<dyn Fn(&PeerId) + Send + Sync>>>,
 }
 
 impl Devices {
     pub fn open(store: Arc<Store>) -> Result<Arc<Devices>, DeviceError> {
-        let devices = Devices { store, gate: Mutex::new(None) };
+        let devices = Devices { store, gate: Mutex::new(None), on_removed: Mutex::new(Vec::new()) };
         // A table that does not read stops the start here, not when the first device connects.
         devices.list()?;
         Ok(Arc::new(devices))
@@ -99,9 +101,20 @@ impl Devices {
         }
     }
 
-    /// Closes the open connections of `peer` and returns how many there were.
+    /// Calls `removed` with every device that is removed from now on, once its row is gone and its
+    /// connections are closed.
+    pub fn on_removed(&self, removed: impl Fn(&PeerId) + Send + Sync + 'static) {
+        self.on_removed.lock().unwrap().push(Box::new(removed));
+    }
+
+    /// Closes the open connections of `peer`, whose row is gone, tells those who asked
+    /// ([`Self::on_removed`]) and returns how many connections there were.
     fn revoke(&self, peer: &PeerId) -> usize {
-        self.gate.lock().unwrap().as_ref().map_or(0, |gate| gate.revoke(peer))
+        let closed = self.gate.lock().unwrap().as_ref().map_or(0, |gate| gate.revoke(peer));
+        for removed in self.on_removed.lock().unwrap().iter() {
+            removed(peer);
+        }
+        closed
     }
 
     pub fn list(&self) -> Result<Vec<Device>, DeviceError> {

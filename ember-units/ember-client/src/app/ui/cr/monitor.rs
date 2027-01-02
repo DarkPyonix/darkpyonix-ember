@@ -1344,7 +1344,7 @@ mod tests {
             next.push(sample(i));
             feed.set(next);
             let batch = host.render_frame(i * 16_000_000).expect("render");
-            drawn += usize::from(compose_rust::protocol::decode_batch(batch).expect("decode").iter().next().is_some());
+            drawn += usize::from(!compose_rust::protocol::decode_batch(batch).expect("decode").is_empty());
             pictures.after(batch);
             if i == 200 {
                 at_200 = super::super::live_bytes::live();

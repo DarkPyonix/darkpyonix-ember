@@ -228,7 +228,7 @@ running VS Code Web through Ember's wrapping layer, whose current implementation
 UI 구현하고 IDE 부분만 dioxus-compose로 해야지"] The base UI (launcher, shell, 홈, 프로젝트, 세션,
 conversation, 채널, 루틴, 버전 관리, 에이전트, 파일, the computer monitor, characters, settings and
 search) is built on `compose-rust` directly. Only the IDE part is built on `dioxus-compose`: the
-Ember 에디터 screen and the workbench chrome drawn with Code-OSS CSS (D9a, D23). Both run in one
+Ember 에디터 screen (D9a). Both run in one
 app, with no webview.
 
 **Previous wording.** Until 2026-10-26 this decision read "The launcher and the conversation
@@ -592,6 +592,8 @@ Rejected: messages as the only channel between sessions.
 | **Q13** | Which tabs follow Home, Project and Channels ("등으로")? And is a channel per project only, or can one span projects? | **Closed** [user, 2026-10-25]: "탭은 기능으로 올라올 필요가 있으면 더 올라오면 되는거야. 채널 하나가 여러 프로젝트에 걸칠 수 없어. ..." Full quote in D22. A channel belongs to one project; every project has a default channel (`FR-L12`, `FR-T10`) |
 
 ### D23: Ember vendors Code-OSS CSS by script and builds the workbench chrome rsx
+
+**Ended** *[leader 승인] (darkpyonix leader, 2027-01-02)*. The Ember 에디터 window is drawn from the mockup (D25, D38) and no screen used this chrome. The stylesheets, their script and check, the page and `FR-L14` are deleted. What follows is the decision as it stood.
 
 **Decision.** [provisional, leader decision 2026-10-25, user confirmation pending] *(Scope, corrected 2026-11-06: this decides how the chrome is drawn, not how it looks; the design is D25 and the mockup, see D38.)* Ember carries the Code-OSS CSS the workbench chrome needs, in `ember-units/ember-client/assets/code-oss/`. `.github/scripts/ose/vendor-workbench-css.sh` fetches it from the Code-OSS commit the OSE build pins (`PINNED_COMMIT` in `ember-units/ember-client/src/editor_conn/mod.rs`, tag in `.github/scripts/ose/VERSION`) and records the commit hash and the MIT notice in every file. Ember's only edit is `workbench-has.patch`, which turns `:has()` rules into state classes (#142). Ember builds the workbench chrome rsx (tree rows, view filter, title bar command center, action widget) and sets those classes (#143). There is no HTML `.rendered-markdown` path, so `renderedMarkdown.css` is not vendored.
 

@@ -9,7 +9,7 @@
 #                  node service units (FR-P6), tab detach script (FR-B1, FR-B2), bench matrix summarizer (NFR-N1),
 #                  node cost measurement script (FR-X5, NFR-X1, #81),
 #                  extension index builder (FR-L31.14b (4), #1484),
-#                  release workflow rules (NFR-R1, #880), vendored Code-OSS CSS (D23, #143), no
+#                  release workflow rules (NFR-R1, #880), no
 #                  webview in the launcher (NFR-L2), and the editor-conn pin: rpc_ids.rs and
 #                  PINNED_VERSION/PINNED_COMMIT match the Code-OSS tag in .github/scripts/ose/VERSION,
 #                  src/actors/generated.rs matches extHost.protocol.ts at PINNED_COMMIT, and every
@@ -182,9 +182,6 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/pe-icon.test.sh
 
-      - name: Vendored Code-OSS CSS equals pristine plus patch (offline)
-        if: ${{ !cancelled() }}
-        run: bash .github/scripts/checks/check-vendored-css.sh
       - name: No :has( in Ember-owned CSS
         if: ${{ !cancelled() }}
         run: bash .github/scripts/checks/check-no-has-selector.sh

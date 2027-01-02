@@ -72,7 +72,6 @@ pub mod usage;
 pub mod vcs;
 pub mod vcs_watch;
 pub mod window_size;
-pub mod workbench;
 pub mod workspace_trust;
 
 use crate::app::ui::shell::NavMenu;

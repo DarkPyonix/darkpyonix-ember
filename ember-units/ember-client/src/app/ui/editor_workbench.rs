@@ -728,7 +728,7 @@ fn editor_pane() -> Element {
 }
 
 /// The Compose side of the editor window (#301): the root fills the window and holds the HTML
-/// page in an `HtmlView`, as the workbench chrome does.
+/// page in an `HtmlView`, on the HTML path.
 pub mod view {
     use dioxus_compose::prelude::*;
 

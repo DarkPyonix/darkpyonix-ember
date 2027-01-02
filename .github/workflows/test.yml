@@ -154,6 +154,9 @@ jobs:
       - name: Release archives hold every program (#1544)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/check-program-archives.test.sh
+      - name: Release programs give up their function names to a file (#1563)
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/tests/take-symbols.test.sh
       - name: Release packages hold the window programs (#1562)
         if: ${{ !cancelled() }}
         run: bash .github/scripts/tests/check-client-packages.test.sh

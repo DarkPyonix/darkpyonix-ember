@@ -19,13 +19,20 @@ pub struct Shortcut {
 }
 
 /// The calls on the system's shortcuts.
-pub trait HomeScreen {
+pub trait HomeScreen: Send + Sync {
     /// Whether the launcher takes a shortcut an app asks for.
     fn can_pin(&self) -> bool;
     /// The ids the home screen holds, those [`HomeScreen::disable`] turned off included.
     fn held(&self) -> io::Result<Vec<String>>;
-    /// Has the launcher ask the user for `shortcut`. Its answer is not known here.
-    fn pin(&self, shortcut: &Shortcut) -> io::Result<()>;
+    /// Has the launcher ask the user for `shortcut`. `taken` runs when the user takes it, on a thread
+    /// of the system's; a refusal is not reported.
+    fn pin(&self, shortcut: &Shortcut, taken: fn()) -> io::Result<()>;
     /// Turns the shortcut `id` off: a tap shows `message`. The id cannot be pinned again.
     fn disable(&self, id: &str, message: &str) -> io::Result<()>;
+}
+
+/// The home screen of this device. No build has one yet: Android's needs its Kotlin half, which
+/// comes with the toolkit's web screen (`FR-L41.6` (1)).
+pub fn current() -> Option<&'static dyn HomeScreen> {
+    None
 }

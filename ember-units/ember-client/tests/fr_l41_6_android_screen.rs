@@ -254,3 +254,18 @@ async fn fr_l41_6_the_port_closes_with_the_screen() {
     let ended = tokio::time::timeout(std::time::Duration::from_secs(10), kept.read_to_end(&mut rest)).await;
     assert!(ended.is_ok() && rest.is_empty(), "{rest:?}");
 }
+
+/// SPEC FR-L41.6 (9): an http(s) link the user pressed opens in the browser, and nothing else does.
+#[tokio::test]
+async fn fr_l41_6_a_pressed_link_out_opens_in_the_browser() {
+    let (source, _) = main_server().await;
+    let page = LocalPage::open(source, "w1").await.unwrap();
+    assert!(page.opens_in_browser("https://example.com/a", true));
+    assert!(page.opens_in_browser("HTTP://example.com/", true));
+    assert!(!page.opens_in_browser("https://example.com/a", false), "the page went there by itself");
+    for other in ["tel:1", "intent://x#Intent;end", "file:///etc/hosts", "javascript:alert(1)", "about:blank"] {
+        assert!(!page.opens_in_browser(other, true), "{other}");
+    }
+    let own = format!("http://127.0.0.1:{}", page.port());
+    assert!(!page.opens_in_browser(&own, true) && !page.opens_in_browser(&format!("{own}/next"), true));
+}

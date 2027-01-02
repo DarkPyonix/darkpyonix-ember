@@ -1,8 +1,8 @@
 //! The 앱 section of the settings sheet (SPEC `FR-L41.2`, #1243): the web-screen apps installed
 //! on this computer, each with 열기 and 제거, and the server's web screens with an install
 //! button per build mode. Removing asks first, then deletes the OS entry and the app's files.
-//! The desktop app only: a phone installs through its own path (`FR-L41` (5)). Logic and texts
-//! in `app/installed_apps.rs`.
+//! On a phone an app also says whether its shortcut is on the home screen (`FR-L41.6` (5)). Logic
+//! and texts in `app/installed_apps.rs` and `app/home_apps.rs`.
 
 #![allow(non_snake_case)]
 
@@ -16,6 +16,7 @@ use super::components::{AppButton, ButtonKind, EmberCard, InsetPanel, Label, Pil
 use super::session::ICON_GLOBE_SVG;
 use super::shell::NavIcon;
 use super::theme::*;
+use crate::app::home_apps::{self, HomeList, OnHome};
 use crate::app::installed_apps::*;
 use crate::app::native_app;
 use crate::app::services::{run_shared, try_services};
@@ -44,6 +45,8 @@ pub enum NativeStep {
 pub struct AppsState {
     pub installed: MutableState<Load<Vec<InstallRecord>>>,
     pub screens: MutableState<Load<Vec<WebScreen>>>,
+    /// What a phone's home screen holds; `None` on a computer.
+    pub home: MutableState<Option<HomeList>>,
     /// What is running (설치하는 중입니다, 제거하는 중입니다); a click meanwhile does nothing.
     pub busy: MutableState<Option<&'static str>>,
     /// The app whose 제거 waits for 제거하기.
@@ -67,6 +70,7 @@ impl AppsState {
         AppsState {
             installed: remember(move || mutable_state_of(installed)),
             screens: remember(move || mutable_state_of(screens)),
+            home: remember(|| mutable_state_of(None)),
             busy: remember(|| mutable_state_of(None)),
             confirm: remember(|| mutable_state_of(None)),
             error: remember(|| mutable_state_of(None)),
@@ -83,6 +87,7 @@ fn load(st: AppsState) {
         return;
     }
     run_shared(list(), move |v| st.installed.set(Load::Ready(v)));
+    run_shared(home_list(), move |home| st.home.set(home));
     run_shared(async move { crate::app::services::services().web_screens().await }, move |r| {
         st.screens.set(match r {
             Ok(v) => Load::Ready(v),
@@ -195,6 +200,15 @@ fn do_remove(st: AppsState, id: String) {
     }
 }
 
+fn do_add(st: AppsState, app: InstallRecord) {
+    st.error.set(None);
+    run_shared(add_to_home(app), move |r| {
+        if let Err(e) = r {
+            st.error.set(Some(error_text(&e)));
+        }
+    });
+}
+
 fn do_open(st: AppsState, app: &InstallRecord) {
     st.error.set(None);
     if let Err(e) = open(app) {
@@ -222,13 +236,18 @@ pub fn WebCard(target: Target, why: Option<&'static str>) {
     });
 }
 
-/// The section: loads both lists when it is composed, which 설정 does at each opening, then
-/// [`AppsBody`].
+/// The section: loads its lists when it is composed, which 설정 does at each opening, when the app
+/// comes back to the foreground and when the user took a shortcut, then [`AppsBody`].
 pub fn AppsSection() {
     let st = AppsState::remember();
-    launched_effect((), move || {
+    let background = compose_rust::use_app_lifecycle() == compose_rust::AppLifecycle::Background;
+    launched_effect((background, home_apps::TAKEN.get()), move || {
         let st = st;
-        async move { load(st) }
+        async move {
+            if !background {
+                load(st)
+            }
+        }
     });
     AppsBody(st);
 }
@@ -238,6 +257,7 @@ pub fn AppsBody(st: AppsState) {
     let p = ember_theme().palette;
     let installed = st.installed.get();
     let confirm = st.confirm.get();
+    let home = st.home.get();
     InsetPanel(true, || {
         { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
             match &installed {
@@ -246,6 +266,7 @@ pub fn AppsBody(st: AppsState) {
                 Load::Ready(list) if list.is_empty() => Label(NO_APPS, Fs::Sm, Weight::Regular, Some(paint(p.muted)), Some(1)),
                 Load::Ready(list) => {
                     for app in list {
+                        let not_on_home = home.as_ref().is_some_and(|h| h.place_of(&app.id) == OnHome::No);
                         { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
                             { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), {
                                 Label(&app.title, Fs::Sm, Weight::Medium, Some(paint(p.text)), Some(1));
@@ -253,6 +274,9 @@ pub fn AppsBody(st: AppsState) {
                                     Pill(mode_label(app.mode), PillTone::Grey, true);
                                     Txt(&app.id, TypeRole::Mono, Some(paint(p.muted)), Some(1), None, None, None);
                                 }) };
+                                if not_on_home {
+                                    Label(home_apps::NOT_ON_HOME, Fs::Xs, Weight::Regular, Some(paint(p.muted)), Some(1));
+                                }
                             }) };
                             let (this, can_open) = (app.clone(), st.window || app.mode == AppMode::Native);
                             AppButton(OPEN, None, ButtonKind::Default, true, can_open, false, move || do_open(st, &this));
@@ -261,8 +285,14 @@ pub fn AppsBody(st: AppsState) {
                                 st.confirm.set(Some(id.clone()))
                             });
                         }) };
+                        // Its own line: a phone's row has no room for a third button.
+                        if not_on_home {
+                            let this = app.clone();
+                            AppButton(home_apps::ADD_TO_HOME, None, ButtonKind::Default, true, true, false, move || do_add(st, this.clone()));
+                        }
                         if confirm.as_deref() == Some(app.id.as_str()) {
-                            Label(&remove_question(&app.title), Fs::Xs, Weight::Regular, Some(paint(p.text_2)), Some(3));
+                            let question = if home.is_some() { home_apps::remove_question(&app.title) } else { remove_question(&app.title) };
+                            Label(&question, Fs::Xs, Weight::Regular, Some(paint(p.text_2)), Some(3));
                             { use ::compose_rust::ui::Row; Row!(spacing = SP[1], {
                                 let id = app.id.clone();
                                 AppButton(REMOVE_CONFIRM, None, ButtonKind::Destructive, true, true, false, move || {
@@ -276,6 +306,9 @@ pub fn AppsBody(st: AppsState) {
             }
         }) };
     });
+    if home.as_ref().is_some_and(|h| !h.can_pin) {
+        WrapLabel(home_apps::CANNOT_PIN, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
+    }
     { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(SP[1])) };
     Label(SCREENS_HEADING, Fs::Sm, Weight::Semibold, Some(paint(p.text)), Some(1));
     let screens = st.screens.get();
@@ -402,6 +435,47 @@ mod tests {
             assert!(all.iter().any(|t| t == want), "missing {want}: {all:?}");
         }
         assert!(!all.iter().any(|t| t == NO_APPS), "{all:?}");
+    }
+
+    /// The section's texts on a phone whose home screen is `home`.
+    fn on_phone(home: HomeList) -> Vec<String> {
+        let _guard = crate::app::services::test_guard();
+        let mut host = Host::new(move || {
+            let home = home.clone();
+            Box::new(Recomposer::new(move || {
+                let app = |id: &str| InstallRecord {
+                    id: id.into(),
+                    screen: id.into(),
+                    mode: AppMode::OnlinePage,
+                    title: id.into(),
+                    entry: None,
+                    icon: None,
+                    paths: vec![],
+                    port: None,
+                };
+                let st = AppsState::remember_with(Load::Ready(vec![app("one"), app("two")]), Load::Ready(vec![]), true);
+                let home = home.clone();
+                remember(move || st.home.set(Some(home)));
+                AppsBody(st);
+            }))
+        });
+        let raw = host.rebuild().expect("rebuild").to_vec();
+        texts(&decode_batch(&raw).expect("decode"))
+    }
+
+    /// SPEC FR-L41.6 (5): an app without a shortcut says so and offers it, the other does not, and a
+    /// launcher that cannot pin is named once.
+    #[test]
+    fn fr_l41_6_the_list_says_which_app_is_not_on_the_home_screen() {
+        let count = |all: &[String], text: &str| all.iter().filter(|t| *t == text).count();
+        let all = on_phone(HomeList::of(&["one"], true));
+        assert!(count(&all, home_apps::NOT_ON_HOME) > 0, "{all:?}");
+        let (add, open) = (count(&all, home_apps::ADD_TO_HOME), count(&all, OPEN));
+        assert!(add > 0 && open == 2 * add, "one button for the two apps: {all:?}");
+        assert_eq!(count(&all, home_apps::CANNOT_PIN), 0);
+        let all = on_phone(HomeList::of(&[], false));
+        assert_eq!((count(&all, home_apps::NOT_ON_HOME), count(&all, home_apps::ADD_TO_HOME)), (0, 0), "{all:?}");
+        assert_eq!(count(&all, home_apps::CANNOT_PIN), 1, "{all:?}");
     }
 
     fn card(why: Option<&'static str>) -> Vec<String> {

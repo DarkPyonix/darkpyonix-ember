@@ -3,11 +3,13 @@
 //! and the system's calls `ember_platform::home_screen`'s; this module decides and words them.
 //!
 //! The launcher does not say whether the user took a shortcut, so nothing here keeps it: what the
-//! 앱 list shows is read from the home screen each time ([`on_home_screen`]).
+//! 앱 list shows is read from the home screen each time ([`HomeList`]).
 
-use std::collections::HashSet;
 use std::io;
 use std::path::Path;
+use std::sync::LazyLock;
+
+use compose_rust::runtime::{mutable_state_of, MutableState};
 
 use ember_platform::app_entry::{valid_id, AppMode, InstallRecord};
 use ember_platform::app_install::{app_dir_in, install_on_phone, uninstall_on_phone, Icon};
@@ -24,6 +26,8 @@ const PACKAGE: &str = "dev.darkpyonix.ember";
 /// Ember's Activity (`android/MainActivity.kt`).
 const ACTIVITY: &str = "dev.dioxus.main.MainActivity";
 
+/// The line under 앱 in 설정.
+pub const SUBTITLE: &str = "웹 화면을 앱으로 설치하면 이 목록에 나타나고, 홈 화면에 바로가기를 추가할 수 있습니다.";
 pub const NOT_ON_HOME: &str = "홈 화면에 없음";
 pub const ADD_TO_HOME: &str = "홈 화면에 추가";
 /// Shown when the launcher takes no shortcut.
@@ -32,6 +36,18 @@ pub const CANNOT_PIN: &str = "이 홈 화면에는 바로가기를 추가할 수
 pub const NOT_INSTALLED: &str = "이 앱은 더 이상 설치되어 있지 않습니다.";
 /// What the launcher shows on a tap after the removal.
 pub const REMOVED: &str = "Ember에서 제거한 앱입니다.";
+
+/// Counts the shortcuts the user took, so the 앱 list reads the home screen again.
+pub static TAKEN: LazyLock<MutableState<u32>> = LazyLock::new(|| mutable_state_of(0));
+
+fn taken() {
+    TAKEN.update(|n| *n += 1);
+}
+
+/// The confirmation line of removing `title`. An app cannot take its shortcut off.
+pub fn remove_question(title: &str) -> String {
+    format!("{title} 앱을 제거하고 앱 파일을 지웁니다. 홈 화면의 바로가기는 열리지 않게 되며, 직접 지워야 합니다.")
+}
 
 /// The shortcut of the installed `app`.
 pub fn shortcut(apps: &Path, app: &InstallRecord) -> Shortcut {
@@ -75,15 +91,33 @@ pub enum OnHome {
     CannotPin,
 }
 
-/// The place of the app `id`, as the home screen says now.
-pub fn on_home_screen(home: &dyn HomeScreen, id: &str) -> io::Result<OnHome> {
-    Ok(if home.held()?.iter().any(|held| held == id) {
-        OnHome::Yes
-    } else if home.can_pin() {
-        OnHome::No
-    } else {
-        OnHome::CannotPin
-    })
+/// What the home screen said when it was read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HomeList {
+    held: Vec<String>,
+    pub can_pin: bool,
+}
+
+impl HomeList {
+    #[cfg(test)]
+    pub(crate) fn of(held: &[&str], can_pin: bool) -> HomeList {
+        HomeList { held: held.iter().map(|id| (*id).to_owned()).collect(), can_pin }
+    }
+
+    pub fn read(home: &dyn HomeScreen) -> io::Result<HomeList> {
+        Ok(HomeList { held: home.held()?, can_pin: home.can_pin() })
+    }
+
+    /// The place of the app `id`.
+    pub fn place_of(&self, id: &str) -> OnHome {
+        if self.held.iter().any(|held| held == id) {
+            OnHome::Yes
+        } else if self.can_pin {
+            OnHome::No
+        } else {
+            OnHome::CannotPin
+        }
+    }
 }
 
 /// Installs `screen` in `mode`: the files and the record first, then the launcher asks the user for
@@ -97,9 +131,9 @@ pub fn install(
     snapshot: Option<&[u8]>,
 ) -> io::Result<InstallRecord> {
     // A shortcut of an app that was removed stays on the home screen, turned off for good.
-    let held: HashSet<String> = home.held()?.into_iter().collect();
+    let held = home.held()?;
     let rec = InstallRecord {
-        id: new_id(&screen.title, |id| held.contains(id) || app_dir_in(apps, id).exists()),
+        id: new_id(&screen.title, |id| held.iter().any(|h| h == id) || app_dir_in(apps, id).exists()),
         screen: screen.id.clone(),
         mode,
         title: shown_title(&screen.title).to_owned(),
@@ -120,7 +154,7 @@ pub fn install(
 
 /// Has the launcher ask the user for the shortcut of `app`, when it takes one ([`ADD_TO_HOME`]).
 pub fn add(apps: &Path, home: &dyn HomeScreen, app: &InstallRecord) -> io::Result<()> {
-    if home.can_pin() { home.pin(&shortcut(apps, app)) } else { Ok(()) }
+    if home.can_pin() { home.pin(&shortcut(apps, app), taken) } else { Ok(()) }
 }
 
 /// Removes the app `id`: its files, then its shortcut is turned off with [`REMOVED`]. An app cannot
@@ -139,16 +173,17 @@ pub fn remove(apps: &Path, home: &dyn HomeScreen, id: &str) -> io::Result<()> {
 mod tests {
     use super::*;
     use ember_platform::app_install::list_apps;
-    use std::cell::{Cell, RefCell};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
 
     /// A home screen whose user takes every shortcut, or none.
     #[derive(Default)]
     struct Phone {
-        refuses: Cell<bool>,
+        refuses: AtomicBool,
         old: bool,
-        asked: RefCell<Vec<Shortcut>>,
-        held: RefCell<Vec<String>>,
-        off: RefCell<Vec<(String, String)>>,
+        asked: Mutex<Vec<Shortcut>>,
+        held: Mutex<Vec<String>>,
+        off: Mutex<Vec<(String, String)>>,
     }
 
     impl HomeScreen for Phone {
@@ -156,20 +191,21 @@ mod tests {
             !self.old
         }
         fn held(&self) -> io::Result<Vec<String>> {
-            Ok(self.held.borrow().clone())
+            Ok(self.held.lock().unwrap().clone())
         }
-        fn pin(&self, shortcut: &Shortcut) -> io::Result<()> {
-            if self.off.borrow().iter().any(|(id, _)| *id == shortcut.id) {
+        fn pin(&self, shortcut: &Shortcut, taken: fn()) -> io::Result<()> {
+            if self.off.lock().unwrap().iter().any(|(id, _)| *id == shortcut.id) {
                 return Err(io::Error::other("a disabled id"));
             }
-            self.asked.borrow_mut().push(shortcut.clone());
-            if !self.refuses.get() {
-                self.held.borrow_mut().push(shortcut.id.clone());
+            self.asked.lock().unwrap().push(shortcut.clone());
+            if !self.refuses.load(Ordering::SeqCst) {
+                self.held.lock().unwrap().push(shortcut.id.clone());
+                taken();
             }
             Ok(())
         }
         fn disable(&self, id: &str, message: &str) -> io::Result<()> {
-            self.off.borrow_mut().push((id.to_owned(), message.to_owned()));
+            self.off.lock().unwrap().push((id.to_owned(), message.to_owned()));
             Ok(())
         }
     }
@@ -192,7 +228,7 @@ mod tests {
         assert_eq!(list_apps(dir.path()), std::slice::from_ref(&app));
         assert!(app.paths.is_empty());
         assert_eq!(
-            *phone.asked.borrow(),
+            *phone.asked.lock().unwrap(),
             [Shortcut {
                 id: "board".into(),
                 label: "Board".into(),
@@ -227,18 +263,20 @@ mod tests {
     fn fr_l41_6_an_app_without_a_shortcut_offers_it_again() {
         let dir = tempfile::tempdir().unwrap();
         let phone = Phone::default();
-        phone.refuses.set(true);
+        phone.refuses.store(true, Ordering::SeqCst);
         let app = put(dir.path(), &phone);
-        assert_eq!(on_home_screen(&phone, &app.id).unwrap(), OnHome::No);
-        phone.refuses.set(false);
+        assert_eq!(HomeList::read(&phone).unwrap().place_of(&app.id), OnHome::No);
+        phone.refuses.store(false, Ordering::SeqCst);
+        let before = TAKEN.get_untracked();
         add(dir.path(), &phone, &app).unwrap();
-        assert_eq!(on_home_screen(&phone, &app.id).unwrap(), OnHome::Yes);
+        assert!(TAKEN.get_untracked() > before, "the list reads the home screen again");
+        assert_eq!(HomeList::read(&phone).unwrap().place_of(&app.id), OnHome::Yes);
 
         let old = Phone { old: true, ..Phone::default() };
         let other = tempfile::tempdir().unwrap();
         let app = put(other.path(), &old);
-        assert_eq!(on_home_screen(&old, &app.id).unwrap(), OnHome::CannotPin);
-        assert!(old.asked.borrow().is_empty());
+        assert_eq!(HomeList::read(&old).unwrap().place_of(&app.id), OnHome::CannotPin);
+        assert!(old.asked.lock().unwrap().is_empty());
         assert_eq!(list_apps(other.path()), [app], "installed all the same");
     }
 
@@ -250,13 +288,13 @@ mod tests {
         let app = put(dir.path(), &phone);
         remove(dir.path(), &phone, &app.id).unwrap();
         assert!(!app_dir_in(dir.path(), &app.id).exists());
-        assert_eq!(*phone.off.borrow(), [("board".to_owned(), REMOVED.to_owned())]);
+        assert_eq!(*phone.off.lock().unwrap(), [("board".to_owned(), REMOVED.to_owned())]);
 
         // An app whose shortcut the user never took has none to turn off.
-        phone.refuses.set(true);
+        phone.refuses.store(true, Ordering::SeqCst);
         let app = put(dir.path(), &phone);
         remove(dir.path(), &phone, &app.id).unwrap();
-        assert_eq!(phone.off.borrow().len(), 1);
+        assert_eq!(phone.off.lock().unwrap().len(), 1);
     }
 
     /// SPEC FR-L41.6 (7): the system never pins a disabled id again.
@@ -268,6 +306,6 @@ mod tests {
         remove(dir.path(), &phone, &first.id).unwrap();
         let second = put(dir.path(), &phone);
         assert_eq!(second.id, "board-2");
-        assert_eq!(on_home_screen(&phone, &second.id).unwrap(), OnHome::Yes);
+        assert_eq!(HomeList::read(&phone).unwrap().place_of(&second.id), OnHome::Yes);
     }
 }

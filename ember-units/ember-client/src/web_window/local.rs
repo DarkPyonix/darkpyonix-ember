@@ -23,7 +23,7 @@ use hyper_util::rt::TokioIo;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::{JoinHandle, JoinSet};
 
-use super::page::{page_url, PageError, PageRequest, Source};
+use super::page::{go, page_url, Go, PageError, PageRequest, Source};
 use crate::app::window_port::{listen_anywhere, listen_new, listen_on, PORTS};
 use crate::gateway::{access_to, new_token, page_url_at, set_cookie, Access};
 
@@ -92,6 +92,14 @@ impl LocalPage {
     /// The address the web screen opens first. It carries the token.
     pub fn url(&self) -> String {
         page_url_at(self.addr, &self.token, "/", &[])
+    }
+
+    /// Whether an address the web screen stopped opens in the browser: an http(s) one the user
+    /// pressed, as in the desktop window. The page's own address does not: it asked for a second
+    /// window, and the browser has no token for this port.
+    pub fn opens_in_browser(&self, url: &str, by_user: bool) -> bool {
+        let own = reqwest::Url::parse(url).is_ok_and(|u| u.origin().ascii_serialization() == format!("http://{}", self.addr));
+        !own && go(url, "", by_user) == Go::Browser
     }
 
     /// Closes the port. After it, another page can have the port.

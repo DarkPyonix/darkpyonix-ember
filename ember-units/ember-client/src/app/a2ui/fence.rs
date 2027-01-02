@@ -53,10 +53,12 @@ enum Piece<'a> {
     Block { open: &'a str, lang: Option<&'a str>, body: Vec<&'a str>, close: Option<&'a str> },
 }
 
+/// A fence that is still open: fence char, fence length, opening line, language, body lines.
+type OpenFence<'a> = (u8, usize, &'a str, Option<&'a str>, Vec<&'a str>);
+
 fn pieces(text: &str) -> Vec<Piece<'_>> {
     let mut out = Vec::new();
-    // (fence char, fence length, opening line, language, body lines)
-    let mut fence: Option<(u8, usize, &str, Option<&str>, Vec<&str>)> = None;
+    let mut fence: Option<OpenFence<'_>> = None;
     for line in text.lines() {
         if let Some((ch, len, .., ref mut body)) = fence
             && !is_closing_fence(line, ch, len)

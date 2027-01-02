@@ -1421,3 +1421,17 @@ The client's programs carried a table of their own function names. It took about
 **Decision.** The programs are packed without the names, and every GitHub release holds them in one file for each desktop target (`NFR-R1` (S)). Reason: the file stands beside the version it belongs to, for as long as that version can be downloaded, and the source is public, so the names tell nobody anything new.
 
 **Rejected.** `strip = "symbols"` in the release profile (the names are gone before a copy can be kept). Workflow artifacts (GitHub deletes them after a time, while the version stays in use). A store or symbol server of our own (one more thing to run, for a file that is read rarely). Keeping the names in the programs (every download and every update pays for them).
+
+### D73: The phone's IDE runs on the phone, with a WebAssembly engine in the app in place of Node *[user, 2027-01-02, #80]*
+
+**Decision.** [user, 2027-01-02: "컴퓨터의 서버 연결 옵션 제거 하고 vscode.dev 방식으로 하되, wasm 엔진을 앱 안에 넣어서 node를 대신하는걸로 하자. 그거 좋네. 적어도 너가 이전에 반대했던 노드 호환레이어를 만들거나 노드를 새로 만드른거보다는 나은거잖아."]
+
+1. On Android and iOS the IDE is the OSE web build, run on the phone as vscode.dev runs it (`FR-W5j`).
+2. A phone no longer opens the editor server of a computer. `FR-W5a` and what exists only for it on a phone are withdrawn. The desktop is not changed: its VS Code window still opens the computer's editor server (D55).
+3. What an extension needs Node for runs in a WebAssembly engine inside the app. We write neither a Node compatibility layer nor a Node of our own.
+
+**What does not change.** VS Code's source is not patched and its extension host is not rewritten (E4): what runs in the engine is VS Code's own code. Files come from the session's computer through the node's file work (`FR-X9`), or from the working copy on the phone (`FR-W5d`).
+
+**Still to be found out** [darkpyonix leader, 2027-01-02]. Which engine, and how much of an extension that needs Node runs in it. To be compared on a real phone: the webview's own engine with VS Code's WASI support, and an engine in the app with an existing Node-compatible runtime for WebAssembly. Memory, start time, licence and, for iOS, running without a JIT and the App Store's rule on downloaded code decide. A program an extension starts by itself (a compiled language server) runs only when it exists as WebAssembly.
+
+**Status.** Not built. It starts after the memory work and the toolkit (compose-rust#59). SPEC `FR-W5` to `FR-W5j` are revised next.

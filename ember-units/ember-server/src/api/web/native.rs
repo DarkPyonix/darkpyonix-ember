@@ -385,6 +385,24 @@ mod tests {
         assert_eq!(shown(""), "");
     }
 
+    /// The answer the client reads (`ember-client/tests/fr_s21_web_wire.rs` decodes the same file).
+    #[test]
+    fn fr_l41_5_the_answer_is_the_shared_vector() {
+        use ember_web_native::{Item, Kind, Verdict};
+        let item = |kind, first: &[&str]| Item { kind, count: first.len(), first: first.iter().map(|s| s.to_string()).collect() };
+        let answer = Answer {
+            report: Report {
+                verdict: Verdict::Partial,
+                items: vec![item(Kind::DroppedElement, &["canvas"]), item(Kind::ScriptLost, &["<script>", "onclick"])],
+            },
+            reason: Some(Reason { code: "no_rust", error: "no Rust".into() }),
+            build: Build::Failed { error: "error: linking failed".into() },
+        };
+        let want: serde_json::Value = serde_json::from_str(include_str!("../../../vectors/web_native/answer.json")).unwrap();
+        assert_eq!(serde_json::to_value(answer).unwrap(), want);
+        assert_eq!(serde_json::to_value(Build::Done).unwrap(), serde_json::json!({ "state": "done" }));
+    }
+
     /// The environment cargo gets is the list, so a key of this server never reaches a build script.
     #[test]
     fn fr_l41_5_no_ember_variable_reaches_a_build() {

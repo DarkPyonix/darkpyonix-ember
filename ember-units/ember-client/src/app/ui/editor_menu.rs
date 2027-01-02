@@ -369,7 +369,7 @@ mod tests {
     #[test]
     fn fr_l31_38_palette_menu_rows_are_wired() {
         let page = include_str!("editor_workbench.rs");
-        assert!(page.contains("items.to_mut().extend(crate::app::ui::editor_menu::palette_items(keymap, crate::app::ui::editor_states::view::auto_save(&s)))"), "the palette does not list the menu's rows");
+        assert!(page.contains("items.to_mut().extend(crate::app::ui::editor_menu::palette_items(keymap, crate::app::ui::editor_states::view::auto_save(s)))"), "the palette does not list the menu's rows");
         assert!(page.contains("crate::app::ui::palette::Payload::EditorMenu(cmd) => run_menu_command(s, cmd),"), "a menu row is not done by the window");
         assert!(page.contains("crate::app::ui::palette::Payload::ExtensionCommand(id) => {\n                s.host.send(HostCommand::ExecuteCommand(id));\n            }"), "an extension command is not sent to the host as it is");
         assert!(!page.contains("MenuCommand::from_id"), "the id-string interception is back");

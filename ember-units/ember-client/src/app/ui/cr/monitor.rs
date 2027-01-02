@@ -1310,6 +1310,51 @@ mod tests {
         assert_eq!(last, first, "pictures after 100 samples and at first");
     }
 
+    /// #1627: an hour of samples on one open screen. The feed is full at 60, so what the screen
+    /// holds at 200 it holds at 1,200.
+    #[test]
+    fn nfr_l5_an_hour_of_samples_holds_no_more_memory() {
+        /// 1,000 samples more may not hold this much more: 64 bytes for each.
+        const MAY_GROW: i64 = 64 * 1000;
+        let _guard = crate::app::services::test_guard();
+        let sample = |i: u64| -> crate::core::api::MetricsSample {
+            serde_json::from_value(serde_json::json!({
+                "at_ms": i * 3000,
+                "cpu": {"total_percent": (i % 89) as f32, "cores": [(i % 89) as f32]},
+                "memory": {"total_bytes": 1000u64, "used_bytes": 100 + i % 83, "swap_total_bytes": 0, "swap_used_bytes": 0},
+                "network": [{"interface": "en0", "rx_bytes": i * 90_000 + i % 79 * 1000, "tx_bytes": i * 30_000 + i % 73 * 100}],
+                "gpu": {"devices": [{"name": "Apple M4", "utilization_percent": (i % 97) as f32}]}
+            }))
+            .unwrap()
+        };
+        let feed = compose_rust::runtime::mutable_state_of(MonitorFeed::default());
+        let mut host = compose_rust::Host::new(move || {
+            Box::new(compose_rust::Recomposer::new(move || {
+                let f = feed.get();
+                for m in [Metric::Gpu, Metric::Memory, Metric::Network] {
+                    MetricCard(m, card_view(m, &f), None, "", meter_fraction(m, &f), f.net_tx_series(), false);
+                }
+            }))
+        });
+        let mut pictures = super::super::picture_count::Held::default();
+        pictures.after(host.rebuild().expect("rebuild"));
+        let (mut at_200, mut drawn) = (0, 0);
+        for i in 1..=1200_u64 {
+            let mut next = feed.get_untracked();
+            next.push(sample(i));
+            feed.set(next);
+            let batch = host.render_frame(i * 16_000_000).expect("render");
+            drawn += usize::from(compose_rust::protocol::decode_batch(batch).expect("decode").iter().next().is_some());
+            pictures.after(batch);
+            if i == 200 {
+                at_200 = super::super::live_bytes::live();
+            }
+        }
+        let grew = super::super::live_bytes::live() - at_200;
+        assert!(drawn >= 1000, "the samples were drawn: {drawn}");
+        assert!(grew < MAY_GROW, "{grew} bytes more at 1,200 samples than at 200");
+    }
+
     #[test]
     fn fr_l21_online_state_pill_draws_status_dot_next_to_label() {
         let _guard = crate::app::services::test_guard();

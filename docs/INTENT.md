@@ -1294,6 +1294,7 @@ The owner added four Ember features on 2026-11-30, relayed by the leader. Each i
    **Update 2026-12-04 (phone install)** *[user, relayed by the leader, answers on #1243]*:
    - **iOS**: "iOS용 Ember 앱을 만듬". Ember gets an iOS client built with compose-rust, distributed through TestFlight and then the App Store (#1333). Installed web screens open inside it, native mode included, and iOS install waits for that app. Rejected: the Safari web-app path (Add to Home Screen, a per-screen read-only key, a Safari-cache offline copy), which is not kept as an alternative.
    - **Android native**: "사이드로드 APK 별도 배포". A separately distributed, sideloaded Ember APK outside Google Play holds the install permission and offers native mode. The Play build shows native disabled with the reason. Rejected: leaving native out of Android. SPEC `FR-L41.3`, `FR-L36`.
+   **Update 2027-01-02 (where a native app is built)** *[leader 승인] (darkpyonix leader, 2027-01-02, #1243)*: on the computer the Ember server runs on. When its tools are missing, Ember says which and why instead of building. Reason: the page's files and the translator are already there, and a person's other computers and phone need no Rust. A native app is therefore for the server computer's own system. Rejected: building on the device that installs (every computer would need Rust and a C compiler, and a phone cannot). SPEC `FR-L41.5`.
 3. **Chat modes 지식 and 에이전트** *[user]*: "채팅 모드 구분 추가: 프로젝트의 채팅은 `지식`과 `에이전트`로 구분되고 대화를 시작할 때 지정 가능. 지식은 그냥 채팅이고 프로젝트 내 채팅 검색도 list-agent가 아니라 RAG 처럼 검색(클로드의 chat 모드), 에이전트는 list-agent로 질문을 전송하는 방식임. 지식은 지식처럼 쌓아두는 느낌이고 그 지식으로부터 에이전트 만들기가 가능. 개념 구분은 영속성 측면에 있음." A project conversation is 지식 or 에이전트, chosen when it starts. The difference is persistence. SPEC `FR-S19`, `FR-L42`, issue #1244.
 4. **Runtime-editable UI in chat** *[user]*: "채팅에서 python-multiplatform/pythonx-compose 기반 런타임 편집 가능 UI 지원 -- 이거 어떻게 구현할지 compose-rust 상태에서도 파이썬이 컴포즈에 접근이 가능할지 확인 필요". Research first, by the compose-rust owner with the thisisthepy leader: can Python reach Compose through compose-rust. No design or code until it answers. SPEC `FR-L43` is reserved, issue #1245.
 
@@ -1412,3 +1413,11 @@ The server's own computer is one in-process node whose allowed roots were `$HOME
 **Why this adds no authority.** Whoever may create a session may already run an agent in that folder with the server user's rights; the roots confine the file API and working directories, not what a command does (`ember-node` `policy.rs`).
 
 **Rejected.** A list of extra roots the owner fills in 설정 (a second step the owner must know about before a project on another volume works). Rooting the local node at `/` (the file API of a paired device would then reach every folder, with or without a session there). Leaving the roots and only translating the refusal (the screens stay broken).
+
+### D72: The release keeps the function names of its programs in files beside them *[leader 승인] (darkpyonix leader, 2027-01-02, #1563)*
+
+The client's programs carried a table of their own function names. It took about 11 MB of the packed 0.4.0 download on Linux x86_64, and nobody needs it to run Ember. It is needed to read a crash report: without it a report shows addresses.
+
+**Decision.** The programs are packed without the names, and every GitHub release holds them in one file for each desktop target (`NFR-R1` (S)). Reason: the file stands beside the version it belongs to, for as long as that version can be downloaded, and the source is public, so the names tell nobody anything new.
+
+**Rejected.** `strip = "symbols"` in the release profile (the names are gone before a copy can be kept). Workflow artifacts (GitHub deletes them after a time, while the version stays in use). A store or symbol server of our own (one more thing to run, for a file that is read rarely). Keeping the names in the programs (every download and every update pays for them).

@@ -1,0 +1,55 @@
+# Builds a small web page as a native app with the real cargo, as ember-server does for a person,
+# and starts the app until its window has drawn (SPEC FR-L41.5, #1243). ci.yml calls it when its
+# input `native_build` is on, which is off by default: the build compiles every crate of an app.
+#
+# The job summary gets one line per system: the seconds of the first and the next build, the size
+# of the program and of what the server keeps for the next build, and the time to the first frame.
+name: Native build
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # The runner's disk also holds the crates of the built app.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  native-build:
+    name: Build and open a page as a native app (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.101.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            ember-units/ember-server
+      - name: Linux libraries (renderer build, X server, software GL)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxext-dev libgl1-mesa-dev libfontconfig1-dev libfreetype-dev xvfb libgl1-mesa-dri
+      - name: Build the page and open the app
+        shell: bash
+        working-directory: ember-units/ember-server
+        run: |
+          display=()
+          if [ "$RUNNER_OS" = Linux ]; then display=(xvfb-run -a -s "-screen 0 1280x800x24"); fi
+          "${display[@]}" cargo test --locked --features native-build --test fr_s21_web_screens \
+            fr_l41_5_a_real_cargo -- --nocapture | tee "$RUNNER_TEMP/native-build.out"
+          # A filter that matches nothing passes: the line says that the test ran.
+          grep -q '^NATIVE-BUILD ' "$RUNNER_TEMP/native-build.out"
+      - name: Summary
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          df -h . || true
+          { echo "### Native build (${{ matrix.os }})"; echo '```'; grep '^NATIVE-BUILD ' "$RUNNER_TEMP/native-build.out" || echo "no measurement"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

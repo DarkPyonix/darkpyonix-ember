@@ -85,7 +85,7 @@ pub fn valid_id(id: &str) -> bool {
         && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// The arguments the OS entry passes to `ember-web-window`.
+/// The arguments `ember-web-window` opens the app `id` with.
 pub fn launch_args(id: &str) -> Vec<String> {
     vec!["--app".to_string(), id.to_string()]
 }
@@ -165,10 +165,11 @@ fn desktop_value(s: &str) -> String {
     s.replace('\\', "\\\\").replace('\n', "\\n").replace('\t', "\\t").replace('\r', "\\r")
 }
 
-/// The `.desktop` file text for `rec`, starting `exe --app <id>`; `icon` is an absolute path.
+/// The `.desktop` file text for `rec`, starting `exe` with the record's [`InstallRecord::args`]; `icon` is
+/// an absolute path.
 pub fn desktop_entry(rec: &InstallRecord, exe: &Path, icon: Option<&Path>) -> String {
     let mut exec = desktop_quote(&exe.to_string_lossy());
-    for a in launch_args(&rec.id) {
+    for a in rec.args() {
         exec.push(' ');
         exec.push_str(&desktop_quote(&a));
     }
@@ -247,10 +248,10 @@ fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// The launcher script: `exec <exe> --app <id>`.
+/// The launcher script: `exec <exe>` with the record's [`InstallRecord::args`].
 pub fn mac_launcher_script(rec: &InstallRecord, exe: &Path) -> String {
     let mut line = format!("exec {}", sh_quote(&exe.to_string_lossy()));
-    for a in launch_args(&rec.id) {
+    for a in rec.args() {
         line.push(' ');
         line.push_str(&sh_quote(&a));
     }
@@ -297,11 +298,11 @@ fn win_quote(arg: &str) -> String {
     out
 }
 
-/// The Start-menu shortcut for `rec`, starting `exe --app <id>`.
+/// The Start-menu shortcut for `rec`, starting `exe` with the record's [`InstallRecord::args`].
 pub fn windows_shortcut(rec: &InstallRecord, exe: &Path, icon: Option<&Path>) -> WindowsShortcut {
     WindowsShortcut {
         target: exe.to_path_buf(),
-        arguments: launch_args(&rec.id).iter().map(|a| win_quote(a)).collect::<Vec<_>>().join(" "),
+        arguments: rec.args().iter().map(|a| win_quote(a)).collect::<Vec<_>>().join(" "),
         description: rec.title.clone(),
         icon: icon.map(Path::to_path_buf),
         app_user_model_id: bundle_id(&rec.id),
@@ -311,6 +312,15 @@ pub fn windows_shortcut(rec: &InstallRecord, exe: &Path, icon: Option<&Path>) ->
 // ---- Record JSON ----
 
 impl InstallRecord {
+    /// The arguments the app's program is started with: `--app <id>` for the window, none for a
+    /// native app, which is a program of its own.
+    pub fn args(&self) -> Vec<String> {
+        match self.mode {
+            AppMode::OnlinePage | AppMode::OfflinePage => launch_args(&self.id),
+            AppMode::Native => vec![],
+        }
+    }
+
     /// The record as one JSON object, fields in declaration order.
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).expect("an InstallRecord always serializes")

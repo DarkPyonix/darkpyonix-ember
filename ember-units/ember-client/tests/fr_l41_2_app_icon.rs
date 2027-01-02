@@ -71,11 +71,14 @@ async fn fr_l41_2_an_icon_that_cannot_be_used_gives_way_to_the_next() {
         ("", page),
         ("m.json", manifest),
         ("broken.png", b"\x89PNG\r\n\x1a\nno".to_vec()),
-        ("v.svg", b"<svg/>".to_vec()),
+        ("v.svg", b"<svg".to_vec()),
         ("f.png", png(32)),
     ])
     .await;
     assert_eq!(side, Some(32));
+    let svg = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'><path d='M0 0h1v1z'/></svg>".to_vec();
+    let page = br#"<link rel=icon sizes=32x32 href=f.png><link rel=icon href="v.svg?v=2">"#.to_vec();
+    assert_eq!(taken(vec![("", page), ("v.svg", svg), ("f.png", png(32))]).await.0, Some(512), "an SVG needs no stretching");
     assert_eq!(taken(vec![("", b"<p>hi".to_vec()), ("favicon.ico", png(24))]).await.0, Some(24));
     assert_eq!(taken(vec![("", b"<p>hi".to_vec())]).await.0, None, "Ember's icon then");
     assert_eq!(taken(vec![]).await.0, None, "a page that does not answer");

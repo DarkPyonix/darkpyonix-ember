@@ -11,6 +11,7 @@ use ember_platform::os::Os;
 use image::codecs::ico::{IcoEncoder, IcoFrame};
 use image::imageops::{self, FilterType};
 use image::{ExtendedColorType, ImageFormat, ImageReader, Limits, RgbaImage};
+use resvg::{tiny_skia, usvg};
 use serde_json::Value;
 
 use crate::core::api::Api;
@@ -87,6 +88,14 @@ async fn first(api: &Api, screen: &str, base: &str, mut icons: Vec<Named>) -> Op
     None
 }
 
+/// The side an icon counts as: an SVG is drawn at any size, so it needs no stretching; another
+/// has the largest of its `sizes`.
+fn side_of(sizes: &str, kind: &str, href: &str) -> u32 {
+    let path = href.split(['?', '#']).next().unwrap_or_default();
+    let svg = kind.trim().eq_ignore_ascii_case("image/svg+xml") || path.to_ascii_lowercase().ends_with(".svg");
+    if svg { WANTED } else { side(sizes) }
+}
+
 /// The largest side of a `sizes` value (`"16x16 512x512"`); 0 for `any` or none.
 fn side(sizes: &str) -> u32 {
     sizes
@@ -108,7 +117,10 @@ fn manifest_icons(json: &[u8]) -> Vec<Named> {
             let purpose = text(i, "purpose");
             purpose.trim().is_empty() || purpose.split_ascii_whitespace().any(|p| p.eq_ignore_ascii_case("any"))
         })
-        .map(|i| Named { href: text(i, "src"), side: side(&text(i, "sizes")) })
+        .map(|i| {
+            let href = text(i, "src");
+            Named { side: side_of(&text(i, "sizes"), &text(i, "type"), &href), href }
+        })
         .filter(|i| !i.href.is_empty())
         .collect()
 }
@@ -141,7 +153,7 @@ fn links(html: &str) -> Links {
         if is("manifest") {
             out.manifest.get_or_insert_with(|| href.to_owned());
         } else if is("icon") || is("apple-touch-icon") {
-            out.icons.push(Named { href: href.to_owned(), side: side(value("sizes")) });
+            out.icons.push(Named { href: href.to_owned(), side: side_of(value("sizes"), value("type"), href) });
         }
     }
     out
@@ -178,12 +190,39 @@ fn attributes(tag: &str) -> (Vec<(String, String)>, &str) {
     }
 }
 
-/// A PNG or ICO as a picture on a transparent square; `None` for anything else, a broken file and
-/// one over [`MAX_SIDE`].
+/// The bytes of an SVG that is read at all. Its drawing can cost much more than its size.
+const MAX_SVG: usize = 1 << 20;
+
+/// An SVG drawn in the middle of a transparent square of [`WANTED`]. A picture it points to is not
+/// loaded: the parser would open a path as a file of this computer. Its text is not drawn.
+fn draw_svg(bytes: &[u8]) -> Option<RgbaImage> {
+    if bytes.len() > MAX_SVG {
+        return None;
+    }
+    let none = usvg::ImageHrefResolver {
+        resolve_data: Box::new(|_, _, _, _| None),
+        resolve_string: Box::new(|_, _, _| None),
+    };
+    let resolvers = usvg::Resolvers { image_href: none };
+    let tree = usvg::Tree::from_data(bytes, &usvg::Options::default(), &resolvers).ok()?;
+    let (w, h) = (tree.size().width(), tree.size().height());
+    let side = WANTED as f32;
+    let scale = side / w.max(h);
+    let place = tiny_skia::Transform::from_scale(scale, scale)
+        .post_translate((side - w * scale) / 2.0, (side - h * scale) / 2.0);
+    let mut picture = tiny_skia::Pixmap::new(WANTED, WANTED)?;
+    resvg::render(&tree, place, &mut picture.as_mut());
+    RgbaImage::from_raw(WANTED, WANTED, picture.take_demultiplied())
+}
+
+/// A PNG, an ICO or an SVG as a picture on a transparent square; `None` for anything else, a
+/// broken file and a PNG or ICO over [`MAX_SIDE`].
 fn decode(bytes: &[u8]) -> Option<RgbaImage> {
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
-    if !matches!(reader.format(), Some(ImageFormat::Png | ImageFormat::Ico)) {
-        return None;
+    match reader.format() {
+        Some(ImageFormat::Png | ImageFormat::Ico) => {}
+        Some(_) => return None,
+        None => return draw_svg(bytes),
     }
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_SIDE);
@@ -287,7 +326,7 @@ mod tests {
     fn fr_l41_2_manifest_icons_are_for_any_purpose() {
         let json = br#"{"icons":[{"src":"m.png","sizes":"512x512","purpose":"maskable"},
             {"src":"b.png","sizes":"192x192","purpose":"maskable any"},{"src":"v.svg","sizes":"any"},{"sizes":"1x1"}]}"#;
-        assert_eq!(manifest_icons(json), vec![named("b.png", 192), named("v.svg", 0)]);
+        assert_eq!(manifest_icons(json), vec![named("b.png", 192), named("v.svg", 512)]);
         assert!(manifest_icons(b"{broken").is_empty());
         assert!(manifest_icons(b"[]").is_empty());
     }
@@ -300,9 +339,32 @@ mod tests {
         let square = decode(&wide).unwrap();
         assert_eq!(square.dimensions(), (40, 40));
         assert_eq!((square.get_pixel(20, 0).0[3], square.get_pixel(20, 20).0[3]), (0, 255));
-        assert!(decode(b"<svg xmlns='http://www.w3.org/2000/svg'/>").is_none());
+        assert!(decode(b"<p>hi").is_none());
         assert!(decode(&wide[..wide.len() / 2]).is_none());
         assert!(decode(&png_of(MAX_SIDE + 1, 1)).is_none());
+    }
+
+    /// SPEC FR-L41.2 (2c): an SVG is drawn in the middle of a square, and loads nothing.
+    #[test]
+    fn fr_l41_2_an_svg_is_drawn_and_loads_nothing() {
+        let svg = |inside: &str| {
+            format!("<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' viewBox='0 0 20 10'>{inside}</svg>")
+        };
+        let red = "<rect width='20' height='10' fill='#f00'/>";
+        let drawn = decode(svg(red).as_bytes()).unwrap();
+        assert_eq!(drawn.dimensions(), (512, 512));
+        assert_eq!((drawn.get_pixel(256, 256).0, drawn.get_pixel(256, 20).0[3]), ([255, 0, 0, 255], 0));
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("secret.svg");
+        std::fs::write(&file, svg(red)).unwrap();
+        for href in [file.to_string_lossy().into_owned(), format!("data:image/svg+xml,{}", svg(red).replace('#', "%23"))] {
+            let href = href.replace('\'', "&apos;").replace('<', "&lt;");
+            let image = format!("<image width='20' height='10' href='{href}' xlink:href='{href}'/>");
+            let drawn = decode(svg(&image).as_bytes()).unwrap();
+            assert!(drawn.pixels().all(|p| p.0[3] == 0), "{href}");
+        }
+        assert!(decode(&[svg(red).as_bytes(), &vec![b' '; MAX_SVG]].concat()).is_none());
     }
 
     /// SPEC FR-L41.2 (2c): each OS's file holds its sizes, from a small picture and from Ember's.

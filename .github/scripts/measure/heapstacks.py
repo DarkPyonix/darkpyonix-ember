@@ -5,15 +5,22 @@ Starts the program on its main screen with Windows' own allocation stacks on, wa
 (Debugging Tools for Windows) for every allocation that is still held. The stacks cost memory of
 their own, so the memory of this run is never a result of NFR-L1: only the sizes asked for count.
 
-Writes to --out: `heap.txt`, UMDH's answer as it is, and `modules.txt`, where each module lies.
+Writes to --out: `heap.txt`, UMDH's answer as it is, `modules.txt`, where each module lies, and
+`sizes.txt`, the allocations by size, which needs no stacks. An allocation as long as a file of
+--assets is named after it: a copy of a font shows there.
 
-Usage: heapstacks.py --app <program.exe> --out <folder> [--wait 30]. Needs an administrator, because
+Windows may keep no stack at all for one size of its table and every stack for another, so the
+program is started again with the next size until there are stacks.
+
+Usage: heapstacks.py --app <program.exe> --out <folder> [--wait 30] [--assets <folder>]. Needs an administrator, because
 Windows keeps the setting in the registry; it is taken away again at the end.
 """
 import argparse
+import collections
 import ctypes
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -24,6 +31,35 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 UMDH = r"C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\umdh.exe"
 OPTIONS = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options"
 STACKS = 0x1000  # FLG_USER_STACK_TRACE_DB
+TABLE_MB = (None, 64, 1024)  # the sizes tried for the table of stacks; None leaves it to Windows
+ALLOCATION = re.compile(r"^([0-9A-F]+) bytes \+ [0-9A-F]+ at [0-9A-F]+ by BackTrace([0-9A-F]+)", re.M)
+CLASSES = (64, 256, 1024, 4096, 16384, 65536, 262144, 1048576, 4194304)
+
+
+def allocations(heap):
+    """[(bytes, stack)] of UMDH's answer `heap`; stack 0 is none."""
+    return [(int(size, 16), int(stack, 16)) for size, stack in ALLOCATION.findall(heap)]
+
+
+def sizes(found, files):
+    """The lines of sizes.txt for `found`, [(bytes, stack)]; `files` is {name: bytes}."""
+    mb = 1024.0 * 1024.0
+    lines = ["%-28s %9s %9s" % ("bytes of one allocation", "count", "MB")]
+    low = 0
+    for high in CLASSES + (float("inf"),):
+        part = [size for size, _ in found if low < size <= high]
+        lines.append("%-28s %9d %9.2f" % ("over %d" % low, len(part), sum(part) / mb))
+        low = high
+    lines += ["%-28s %9d %9.2f" % ("all", len(found), sum(size for size, _ in found) / mb), "",
+              "%-28s %9s %9s  %s" % ("exact size", "count", "MB", "as long as")]
+    total = collections.Counter()
+    for size, _ in found:
+        total[size] += size
+    for size, held in total.most_common(60):
+        # A copy may carry a few words of its own in front of the file.
+        names = [name for name, length in files.items() if length > 4096 and length <= size <= length + 64]
+        lines.append("%-28d %9d %9.2f  %s" % (size, held // size if size else 0, held / mb, ", ".join(names)))
+    return lines
 
 
 def modules(pid):
@@ -59,22 +95,42 @@ def modules(pid):
 
 
 def main(argv=None):
-    import winreg
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--app", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--wait", type=float, default=30.0, help="seconds after the first frame")
+    ap.add_argument("--assets", help="a folder whose files name allocations of their length")
     args = ap.parse_args(argv)
     spec = importlib.util.spec_from_file_location("nfr_l1", os.path.join(HERE, "nfr-l1.py"))
     nfr = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(nfr)
     os.makedirs(args.out, exist_ok=True)
+    files = {name: os.path.getsize(os.path.join(folder, name))
+             for folder, _, names in os.walk(args.assets or "") for name in names}
+    for table_mb in TABLE_MB:
+        found = dump(nfr, args, table_mb)
+        stacks = sum(1 for _, stack in found if stack)
+        print("heapstacks app=%s table_mb=%s allocations=%d with_stack=%d"
+              % (os.path.basename(args.app), table_mb, len(found), stacks), flush=True)
+        if stacks:
+            break
+    lines = sizes(found, files)
+    with open(os.path.join(args.out, "sizes.txt"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    print("\n".join(lines))
+    return 0 if found else 1
+
+
+def dump(nfr, args, table_mb):
+    """Runs the program once, writes heap.txt and modules.txt, and answers its allocations."""
+    import winreg
     root = tempfile.mkdtemp(prefix="heapstacks-")
     key = OPTIONS + "\\" + os.path.basename(args.app)
     log_path, proc = os.path.join(root, "app.log"), None
     with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, key) as k:
         winreg.SetValueEx(k, "GlobalFlag", 0, winreg.REG_DWORD, STACKS)
-        winreg.SetValueEx(k, "StackTraceDatabaseSizeInMb", 0, winreg.REG_DWORD, 256)
+        if table_mb:
+            winreg.SetValueEx(k, "StackTraceDatabaseSizeInMb", 0, winreg.REG_DWORD, table_mb)
     try:
         env = dict(os.environ, EMBER_SERVER_URL="http://127.0.0.1:%d" % nfr.free_port(), EMBER_SERVER_TOKEN="",
                    EMBER_DATA_DIR=os.path.join(root, "data"), EMBER_KEYSTORE="file")
@@ -93,9 +149,10 @@ def main(argv=None):
             done = subprocess.run([UMDH, "-p:%d" % proc.pid, "-f:" + heap], env=dict(os.environ, _NT_SYMBOL_PATH=symbols),
                                   capture_output=True, text=True, errors="replace", timeout=600)
             print(done.stdout[-3000:], done.stderr[-3000:])
-            size = os.path.getsize(heap) if os.path.exists(heap) else 0
-            print("heapstacks app=%s exit=%d bytes=%d" % (os.path.basename(args.app), done.returncode, size))
-            return 1 if done.returncode or size < 10000 else 0
+            if done.returncode or not os.path.exists(heap):
+                return []
+            with open(heap, encoding="utf-8", errors="replace") as f:
+                return allocations(f.read())
     finally:
         if proc:
             nfr.stop(proc)

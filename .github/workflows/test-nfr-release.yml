@@ -8,10 +8,18 @@
 # the heap of both is split by who allocated it, and Ember-memory.cmd, the file people measure their
 # own computer with, runs on the released app. There is no limit to pass: the job
 # fails only when a value could not be read.
+#
+# ci.yml's input `nfr_heap` runs only the heap: the same small window with more in it at each stage
+# (fonts, text, icons, widgets), then Ember, each measured and split.
 name: NFR-L1 of the release
 
 on:
   workflow_call:
+    inputs:
+      heap_only:
+        description: "Leave out the readings at both scales and Ember-memory.cmd"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -49,6 +57,7 @@ jobs:
           test -n "$pin"
           mkdir -p .scratch/release/empty/src && cd .scratch/release/empty
           cp ../../../.github/scripts/measure/empty-window/main.rs src/main.rs
+          cp -r ../../../ember-units/ember-client/assets assets
           printf '[workspace]\n[package]\nname = "empty-window"\nversion = "0.0.0"\nedition = "2024"\n[dependencies]\n%s\n' "$pin" | tee Cargo.toml
           cargo rustc --release --bin empty-window -- -C link-arg=-MAP
           ls -l target/release
@@ -61,19 +70,20 @@ jobs:
           clang -O2 -o set-display-scale.exe set-display-scale.c
           ./set-display-scale.exe 100 --largest
       - name: Measure at a display scale of 100%
+        if: ${{ !inputs.heap_only }}
         run: |
           set -o pipefail
           python .github/scripts/measure/nfr-l1.py --app .scratch/release/app/ember-app.exe --state alone --rest 30 --scale 100 --map nfr-map | tee nfr.out
           python .github/scripts/measure/nfr-l1.py --app .scratch/release/empty/target/release/empty-window.exe --state alone --rest 30 --scale 100 --map nfr-map | tee nfr-empty.out
       - name: Measure at a display scale of 200%
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !inputs.heap_only }}
         run: |
           set -o pipefail
           .scratch/release/set-display-scale.exe 200 --fit
           python .github/scripts/measure/nfr-l1.py --app .scratch/release/app/ember-app.exe --state alone --rest 30 --scale 200 --map nfr-map | tee -a nfr.out
           python .github/scripts/measure/nfr-l1.py --app .scratch/release/empty/target/release/empty-window.exe --state alone --rest 30 --scale 200 --map nfr-map | tee -a nfr-empty.out
       - name: Run Ember-memory.cmd on the released app
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !inputs.heap_only }}
         env:
           EMBER_KEYSTORE: file
           EMBER_SERVER_URL: http://127.0.0.1:9
@@ -88,16 +98,41 @@ jobs:
           kill "$app"
           grep -qE '^ember-app.exe +[0-9]+ +[1-9]' Ember-memory.txt
           grep -qE '^  C and Rust heap +[1-9]' Ember-memory.txt
-      - name: Split the heap of both by who allocated it
+      # Each stage holds what the one before it holds (empty-window/main.rs), so a step between two
+      # lines is what that content costs.
+      - name: Measure the window stage by stage, then Ember
+        if: ${{ !cancelled() && inputs.heap_only }}
+        run: |
+          set -o pipefail
+          measure() { # <name> <program>
+            echo "stage=$1" | tee -a nfr-stages.out
+            python .github/scripts/measure/nfr-l1.py --app "$2" --state alone --settle 30 --rest 0 --scale 100 --map "nfr-map/$1" | tee -a nfr-stages.out
+          }
+          for stage in 0-empty 1-fonts 2-text 3-icons 4-widgets; do
+            EMPTY_WINDOW_STAGE="${stage%%-*}" measure "$stage" .scratch/release/empty/target/release/empty-window.exe
+          done
+          measure 5-ember .scratch/release/app/ember-app.exe
+      - name: Split the heap by who allocated it
         if: ${{ !cancelled() }}
         run: |
-          python .github/scripts/measure/heapstacks.py --app .scratch/release/empty/target/release/empty-window.exe --out heap/empty-window
-          python .github/scripts/measure/heapstacks.py --app .scratch/release/app/ember-app.exe --out heap/ember-app
-          cp .scratch/release/empty/target/release/*.map .scratch/release/empty/target/release/empty-window.exe heap/empty-window/ || cp .scratch/release/empty/target/release/deps/*.map heap/empty-window/
+          split() { # <name> <program>
+            python .github/scripts/measure/heapstacks.py --app "$2" --out "heap/$1" --assets ember-units/ember-client/assets
+          }
+          split 5-ember .scratch/release/app/ember-app.exe
+          for stage in ${{ inputs.heap_only && '0-empty 1-fonts 2-text 3-icons 4-widgets' || '0-empty' }}; do
+            EMPTY_WINDOW_STAGE="${stage%%-*}" split "$stage" .scratch/release/empty/target/release/empty-window.exe
+          done
+      - name: Keep the window's program and the names of its functions
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p heap/program
+          find .scratch/release/empty/target/release -maxdepth 2 \( -name '*.map' -o -name 'empty-window.exe' \) -exec cp {} heap/program/ \;
+          ls -l heap/program
       - name: Summary
         if: ${{ !cancelled() }}
         run: |
-          { echo "### NFR-L1, $RELEASE (windows-2022)"; echo '```'; grep -E '^(NFR-L1|run |state=)' nfr.out || echo "no measurement"; echo "One empty window of the toolkit"; grep -E '^(NFR-L1|run |state=)' nfr-empty.out || echo "no measurement"; cat Ember-memory.txt || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          touch nfr.out nfr-empty.out nfr-stages.out Ember-memory.txt
+          { echo "### NFR-L1, $RELEASE (windows-2022)"; echo '```'; grep -E '^(NFR-L1|run |state=)' nfr.out || echo "no measurement"; echo "One empty window of the toolkit"; grep -E '^(NFR-L1|run |state=)' nfr-empty.out || echo "no measurement"; echo "Stage by stage"; grep -E '^(stage=|NFR-L1)' nfr-stages.out || echo "not measured"; cat Ember-memory.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Keep the numbers
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -106,6 +141,7 @@ jobs:
           path: |
             nfr.out
             nfr-empty.out
+            nfr-stages.out
             nfr-map
             Ember-memory.txt
             heap

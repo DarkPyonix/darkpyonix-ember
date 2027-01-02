@@ -56,6 +56,11 @@ on:
         type: boolean
         required: false
         default: false
+      nfr_heap:
+        description: "Heap of the released Windows app: a small window stage by stage, then who allocated it"
+        type: boolean
+        required: false
+        default: false
       native_build:
         description: "Native build: build a web page as a native app with the real cargo and open it, on macOS and Linux"
         type: boolean
@@ -131,8 +136,10 @@ jobs:
 
   test_nfr_release:
     name: Measure the released Windows app
-    if: ${{ !inputs.browser_loop && inputs.nfr_release }}
+    if: ${{ !inputs.browser_loop && (inputs.nfr_release || inputs.nfr_heap) }}
     uses: ./.github/workflows/test-nfr-release.yml
+    with:
+      heap_only: ${{ !inputs.nfr_release }}
     secrets: inherit
 
   test_native_build:

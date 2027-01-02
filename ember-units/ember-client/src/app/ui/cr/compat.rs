@@ -9,7 +9,7 @@
 
 #![allow(non_snake_case)]
 
-use compose_rust::ui::Modifier;
+use compose_rust::ui::{Modifier, Side};
 use compose_rust::{Alignment, Color, ColorRole, Paint, ShapeRole, SpaceRole, TextOverflow, TypeRole};
 use crate::core::LauncherStatus;
 
@@ -398,10 +398,21 @@ pub fn MessageTextIn(text: &str, ink: Option<ColorRole>, a2ui: Option<(&A2uiTurn
     }) };
 }
 
+/// The lines a cut output can show, and one more so that the ellipsis still says there is more. A
+/// closed card then holds its two lines, not the whole output (NFR-L8). The lines scroll sideways
+/// and never wrap, so a line of the text is a line on the screen.
+fn first_lines(text: &str, max_lines: u32) -> &str {
+    match text.match_indices('\n').nth(max_lines as usize) {
+        Some((end, _)) => &text[..end],
+        None => text,
+    }
+}
+
 /// Code or tool output in a monospace face, scrolled sideways when a line is wider than the
 /// card; `max_lines` cuts a long output, which the tool card expands (FR-L5).
 pub fn CodeText(text: &str, max_lines: Option<u32>, error: bool) {
     let theme = ember_theme();
+    let text = max_lines.map_or(text, |n| first_lines(text, n));
     { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new()
                 .fill_max_width()
                 .background(paint(theme.palette.surface_2))
@@ -421,6 +432,55 @@ pub fn CodeText(text: &str, max_lines: Option<u32>, error: bool) {
                 );
             }) };
         }) };
+}
+
+/// Which piece of a card a list item draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardPart {
+    Top,
+    Middle,
+    Bottom,
+}
+
+impl CardPart {
+    /// The piece row `i` of `count` is, in a card whose head is a piece of its own.
+    pub fn of_row(i: usize, count: usize) -> CardPart {
+        if i + 1 == count { CardPart::Bottom } else { CardPart::Middle }
+    }
+}
+
+/// A shadow of a card piece that has another piece above it: as the card's own at the sides and the
+/// bottom, with its top edge low enough that it never shades the piece above (the blur reaches
+/// `blur` past the edge, and a later item draws over an earlier one).
+fn piece_shadow(s: compose_rust::ui::Shadow) -> compose_rust::ui::Shadow {
+    let narrower = ((s.blur - s.y) / 2.0).max(0.0);
+    compose_rust::ui::Shadow::new(s.x, s.y + narrower, s.blur, s.spread - narrower, s.paint)
+}
+
+/// One piece of an `EmberCard` whose rows are items of a lazy list (NFR-L8): the pieces under each
+/// other look like the one card. `gap` is the space above the content of a piece that is not the
+/// top; `pad` is the card's padding, at the sides and above and below.
+pub fn CardPiece(part: CardPart, gap: f32, pad: (f32, f32), content: impl FnOnce()) {
+    let theme = ember_theme();
+    let (fill, line) = super::components::card_colors(false, theme.palette);
+    let shadows = theme.shadow_sm();
+    let shadows = if part == CardPart::Top { shadows } else { shadows.into_iter().map(piece_shadow).collect() };
+    let m = with_shadows(Modifier::new(), shadows)
+        .fill_max_width()
+        .background(paint(fill))
+        .border_side(Side::Start, 1.0, paint(line))
+        .border_side(Side::End, 1.0, paint(line));
+    let m = match part {
+        CardPart::Top => m.border_side(Side::Top, 1.0, paint(line)).squircle_radii([CORNER_LG, CORNER_LG, 0.0, 0.0]),
+        CardPart::Middle => m,
+        CardPart::Bottom => m.border_side(Side::Bottom, 1.0, paint(line)).squircle_radii([0.0, 0.0, CORNER_LG, CORNER_LG]),
+    };
+    let (pad_h, pad_v) = pad;
+    let top = if part == CardPart::Top { pad_v } else { gap };
+    let bottom = if part == CardPart::Bottom { pad_v } else { 0.0 };
+    { use ::compose_rust::ui::Box; Box!(modifier = m.padding_each(pad_h, top, pad_h, bottom), {
+        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), content = content) };
+    }) };
 }
 
 /// A banner across the top of a screen.
@@ -468,6 +528,32 @@ mod tests {
             })
         };
         assert!(has(want) && has("cargo test") && has("hi"), "{batch:?}");
+    }
+
+    #[test]
+    fn nfr_l8_a_cut_output_sends_only_the_lines_it_shows() {
+        assert_eq!(first_lines("a\nb\nc\nd", 2), "a\nb\nc", "the third line makes the ellipsis");
+        assert_eq!(first_lines("a\nb", 2), "a\nb");
+        assert_eq!(first_lines("", 2), "");
+        let _guard = crate::app::services::test_guard();
+        let held = |lines: usize| {
+            let output: std::rc::Rc<str> = (0..lines).map(|i| format!("line {i}\n")).collect::<String>().into();
+            super::super::bounded::held(move || CodeText(&output, Some(2), false))
+        };
+        let (few, many) = (held(1_000), held(10_000));
+        assert_eq!(few.nodes, many.nodes);
+        assert!(many.bytes - few.bytes < 4_096, "{few:?} {many:?}");
+    }
+
+    #[test]
+    fn nfr_l8_a_card_piece_never_shades_the_piece_above_it() {
+        assert_eq!([CardPart::of_row(0, 2), CardPart::of_row(1, 2)], [CardPart::Middle, CardPart::Bottom]);
+        let ink = paint(LIGHT.text);
+        for (y, blur) in [(1.0, 2.0), (1.0, 4.0), (2.0, 8.0)] {
+            let s = piece_shadow(compose_rust::ui::Shadow::new(0.0, y, blur, 0.0, ink));
+            assert!(s.y - s.spread - s.blur >= 0.0, "the top edge less the blur is inside the piece: {s:?}");
+            assert_eq!(s.y + s.spread, y, "the bottom edge is the card's");
+        }
     }
 
     #[test]

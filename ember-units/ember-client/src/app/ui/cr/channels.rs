@@ -12,6 +12,8 @@
 
 #![allow(non_snake_case)]
 
+use std::rc::Rc;
+
 use compose_rust::runtime::{
     launched_effect, mutable_state_of, remember, remember_with_key, MutableState,
 };
@@ -414,28 +416,42 @@ fn RoomList(props: RoomListProps<'_>) {
             { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(LIST_PANE_INSET)) };
         }) };
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().height(SP[1])) };
-        { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().weight(1.0), {
-            if let Load::Failed(why) = load {
-                // Rooms stay on screen through a failed refresh; the reason is told once.
-                let _ = why;
-                ListInset(|| {
-                    Label("채널을 불러오지 못했습니다. 잠시 뒤 다시 시도합니다.", Fs::Sm, Weight::Regular, Some(paint(p.red.strong)), None);
+        // Rooms stay on screen through a failed refresh; the reason is told once.
+        let failed = matches!(load, Load::Failed(_));
+        let empty = sections.is_empty() && *load == Load::Ready;
+        // The mockup list is flat, one row per room, newest first; the project is a chip. Only the
+        // rooms in view are made (NFR-L8).
+        let rows: Rc<Vec<(Rc<str>, RoomRow)>> = Rc::new(
+            sections
+                .into_iter()
+                .flat_map(|s| {
+                    let project: Rc<str> = s.project.into();
+                    s.rooms.into_iter().map(move |r| (project.clone(), r))
+                })
+                .collect(),
+        );
+        let open = *open;
+        { use ::compose_rust::ui::LazyColumn; LazyColumn!(modifier = Modifier::new().fill_max_width().weight(1.0), content = move |list| {
+            if failed {
+                list.item(move || {
+                    ListInset(|| {
+                        Label("채널을 불러오지 못했습니다. 잠시 뒤 다시 시도합니다.", Fs::Sm, Weight::Regular, Some(paint(p.red.strong)), None);
+                    });
                 });
             }
-            if sections.is_empty() && *load == Load::Ready {
-                ListInset(|| {
-                    Label(&empty_text(&Load::Ready, 0).unwrap_or_default(), Fs::Md, Weight::Regular, Some(paint(p.text_2)), None);
+            if empty {
+                list.item(move || {
+                    ListInset(|| {
+                        Label(&empty_text(&Load::Ready, 0).unwrap_or_default(), Fs::Md, Weight::Regular, Some(paint(p.text_2)), None);
+                    });
                 });
             }
-            // The mockup list is flat, one row per room, newest first; the project is a chip.
-            { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width(), {
-                for s in sections.iter() {
-                    for r in s.rooms.iter() {
-                        let members = rooms.iter().find(|x| x.id == r.id).map(|x| x.members.clone()).unwrap_or_default();
-                        RoomItem(r, &s.project, &members, selected.as_deref() == Some(r.id.as_str()), open, feed.clone());
-                    }
-                }
-            }) };
+            // No key: a list stays at the key of its first row, so a room that gets a message would
+            // rise to the top out of sight.
+            list.items(rows.len(), move |i| {
+                let (project, r) = &rows[i];
+                RoomItem(r, project, selected.as_deref() == Some(r.id.as_str()), &open, feed.clone());
+            });
         }) };
     }) };
 }
@@ -500,7 +516,7 @@ fn RoomIcon(room_id: &str, project: &str, size: f32) {
 }
 
 /// One room in the list: the container's `on_click` (compose-rust#372), named by its text.
-fn RoomItem(row: &RoomRow, project: &str, _members: &[Member], selected: bool, open: &MutableState<Option<String>>, feed: Option<Feed>) {
+fn RoomItem(row: &RoomRow, project: &str, selected: bool, open: &MutableState<Option<String>>, feed: Option<Feed>) {
     let p = ember_theme().palette;
     let time = row.last_at.map(|t| time_label(t, local_tz(t))).unwrap_or_default();
     let (open, id) = (*open, row.id.clone());
@@ -611,28 +627,44 @@ fn RoomView(room: &Room, show_back: bool, live: Option<Feed>, on_back: impl FnMu
                 { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0)) };
             }) };
         { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().fill_max_width().height(1.0).background(paint(p.line))) };
-        { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().weight(1.0), {
-            { use ::compose_rust::ui::Column; Column!(spacing = 6.0, modifier = Modifier::new().fill_max_width().padding(SP[4]), {
-                for item in items.iter() {
-                    match item {
-                        FeedItem::Divider(d) => {
-                            // `.datediv`: the label centered between two 1 px rules.
-                            { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, space_role = SpaceRole::Sm, modifier = Modifier::new().fill_max_width().height(32.0), {
-                                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0).height(1.0).background(paint(p.line))) };
-                                Label(d, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
-                                { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0).height(1.0).background(paint(p.line))) };
-                            }) };
-                        }
-                        FeedItem::Bubble(b) => {
-                            let harness = room.member(&b.from).map(|m| m.harness.clone()).unwrap_or_default();
-                            BubbleRow(b, &harness, &room.project);
-                        }
+        RoomFeed(room, items);
+        InputBar(&room.id, live.clone());
+        super::channel_owner::MembersSheet(&room.id, &room.name, &owner, live.is_some());
+    }) };
+}
+
+/// The messages of a room, oldest first. Only the ones in view are made (NFR-L8).
+fn RoomFeed(room: &Room, items: Vec<FeedItem>) {
+    let p = ember_theme().palette;
+    let harness: std::collections::HashMap<String, String> = room.members.iter().map(|m| (m.id.clone(), m.harness.clone())).collect();
+    let project = room.project.clone();
+    let items = Rc::new(items);
+    let (keys, count) = (items.clone(), items.len());
+    { use ::compose_rust::ui::LazyColumn; LazyColumn!(modifier = Modifier::new().fill_max_width().weight(1.0), content = move |list| {
+        let key = move |i: usize| match &keys[i] {
+            FeedItem::Divider(_) => format!("day:{i}"),
+            FeedItem::Bubble(b) => b.id.clone(),
+        };
+        list.items_keyed(count, key, move |i| {
+            // 20 round the feed and 6 between two rows.
+            let top = if i == 0 { SP[4] } else { 0.0 };
+            let bottom = if i + 1 == count { SP[4] } else { 6.0 };
+            { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().padding_each(SP[4], top, SP[4], bottom), {
+                match &items[i] {
+                    FeedItem::Divider(d) => {
+                        // `.datediv`: the label centered between two 1 px rules.
+                        { use ::compose_rust::ui::Row; Row!(alignment = Alignment::CenterStart, space_role = SpaceRole::Sm, modifier = Modifier::new().fill_max_width().height(32.0), {
+                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0).height(1.0).background(paint(p.line))) };
+                            Label(d, Fs::Xs, Weight::Regular, Some(paint(p.muted)), None);
+                            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().weight(1.0).height(1.0).background(paint(p.line))) };
+                        }) };
+                    }
+                    FeedItem::Bubble(b) => {
+                        BubbleRow(b, harness.get(&b.from).map_or("", String::as_str), &project);
                     }
                 }
             }) };
-        }) };
-        InputBar(&room.id, live.clone());
-        super::channel_owner::MembersSheet(&room.id, &room.name, &owner, live.is_some());
+        });
     }) };
 }
 
@@ -925,11 +957,9 @@ mod tests {
         use compose_rust::{EventPayload, WindowHeightClass};
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| Box::new(Recomposer::new(|| ChannelsScreenWith(sample_rooms()))));
-        let mut text: String = decode_batch(host.rebuild().expect("rebuild"))
-            .expect("decode")
-            .iter()
-            .map(|m| format!("{m:?}"))
-            .collect();
+        let built = host.rebuild().expect("rebuild").to_vec();
+        let built = decode_batch(&built).expect("decode");
+        let mut text: String = built.iter().map(|m| format!("{m:?}")).collect();
         let event = HostEvent::new(0, 0, EventPayload::WindowSizeChanged {
                 width_dp: width,
                 height_dp: 900.0,
@@ -940,10 +970,73 @@ mod tests {
                 safe_area_trailing: 0.0,
                 safe_area_bottom: 0.0,
             });
-        let (bytes, _) = host.dispatch(event).expect("dispatch");
-        text.extend(decode_batch(bytes).expect("decode").iter().map(|m| format!("{m:?}")));
+        let bytes = host.dispatch(event).expect("dispatch").0.to_vec();
+        let sized = decode_batch(&bytes).expect("decode");
+        text.extend(sized.iter().map(|m| format!("{m:?}")));
+        // The renderer asks each list for the rows it can show (NFR-L8). A list the new width took
+        // away has no handler any more.
+        let lists: std::collections::HashMap<u32, u64> =
+            built.iter().chain(sized.iter()).filter_map(super::super::transcript_list::tests::range_handler).collect();
+        for (list, handler) in lists {
+            let ask = HostEvent::new(list, handler, EventPayload::RangeRequested { start: 0, count: 20 });
+            if let Ok((bytes, _)) = host.dispatch(ask) {
+                text.extend(decode_batch(bytes).expect("decode").iter().map(|m| format!("{m:?}")));
+            }
+        }
         compose_rust::window::reset_window_size();
         text
+    }
+
+    /// Rooms of one project, `rooms` of them, the first with `messages` messages.
+    fn many(rooms: usize, messages: usize) -> Vec<Room> {
+        let base = sample_rooms().swap_remove(0);
+        (0..rooms)
+            .map(|r| Room {
+                id: format!("room-{r}"),
+                name: format!("채널 {r}"),
+                messages: (0..if r == 0 { messages } else { 1 })
+                    .map(|m| Message { id: format!("m-{r}-{m}"), text: format!("메시지 {m}"), at: m as i64, ..base.messages[0].clone() })
+                    .collect(),
+                ..base.clone()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn nfr_l8_ten_times_the_messages_of_a_room_make_no_more_nodes() {
+        let _guard = crate::app::services::test_guard();
+        // A message that is not drawn holds its line of the feed: the text, the time, two ids.
+        super::super::bounded::assert_bounded("channel feed", 200, 512, |n| {
+            let room = Rc::new(many(1, n).swap_remove(0));
+            move || RoomView(&room, false, None, || {})
+        });
+    }
+
+    #[test]
+    fn nfr_l8_ten_times_the_rooms_make_no_more_nodes() {
+        fn list(rooms: &[Room]) {
+            let filter = remember(|| mutable_state_of(ListFilter::default()));
+            let open = remember(|| mutable_state_of(None::<String>));
+            let new_ch = super::super::new_channel::NewChannelState::new();
+            RoomList(RoomListProps {
+                rooms,
+                order: &[],
+                filter: &filter,
+                open: &open,
+                current_room: None,
+                narrow: true,
+                load: &Load::Ready,
+                new_ch: &new_ch,
+                live: false,
+                feed: None,
+            });
+        }
+        let _guard = crate::app::services::test_guard();
+        // A room that is not drawn holds its row: the name, the last message, the id.
+        super::super::bounded::assert_bounded("channel list", 200, 512, |n| {
+            let rooms = Rc::new(many(n, 0));
+            move || list(&rooms)
+        });
     }
 
     #[test]
@@ -1139,7 +1232,7 @@ mod review_tests {
         let open = remember(|| mutable_state_of(None::<String>));
         let rooms = sample_rooms();
         let sections = group_rooms(&rooms, &[], &ListFilter::default());
-        RoomItem(&sections[0].rooms[0], &sections[0].project, &[], true, &open, None);
+        RoomItem(&sections[0].rooms[0], &sections[0].project, true, &open, None);
     }
 
     /// CH4 and #630: the chosen row runs edge to edge with square corners, and its icon sits

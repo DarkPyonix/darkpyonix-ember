@@ -13,6 +13,8 @@
 
 #![allow(non_snake_case)]
 
+use std::rc::Rc;
+
 use compose_rust::runtime::{mutable_state_of, remember, MutableState};
 use compose_rust::ui as cu;
 use compose_rust::ui::Modifier;
@@ -29,7 +31,7 @@ pub use crate::app::ui::files::{
     FILE_PICK_UNAVAILABLE, LOCK_LINE, UNAVAILABLE, clean_member_name, demo_files, is_demo,
 };
 use crate::app::ui::files::{choose_target, chip_avail, chip_label, chip_rows, chip_text_max_for, chip_width_est, files_line, fit_chip_text, send_state_at, server_status, share_tap_at, tile_tap_notice};
-use super::compat::Banner;
+use super::compat::{Banner, CardPart, CardPiece};
 use crate::app::model::Tone;
 use super::characters::{CharState, Character};
 use super::components::{EmberSheetSized, AppButton, ButtonKind, Clickable, EmberCard, EmberSheet, FilterChip, InkIconButton, Label, NamedClickable, NamedDisabled, Pill, PillTone};
@@ -191,14 +193,15 @@ pub fn split_when(when: &str) -> (&str, &str) {
     when.split_once(' ').unwrap_or(("", when))
 }
 
-/// The entries grouped by day, in the order the days first appear.
-pub fn history_days<'a>(rows: &[&'a HistoryEntry]) -> Vec<(String, Vec<&'a HistoryEntry>)> {
-    let mut days: Vec<(String, Vec<&HistoryEntry>)> = Vec::new();
-    for h in rows {
-        let day = split_when(&h.when).0.to_string();
+/// The `shown` entries (their places in `history`) grouped by day, in the order the days first
+/// appear.
+pub fn history_days<'a>(history: &'a [HistoryEntry], shown: &[usize]) -> Vec<(&'a str, Vec<usize>)> {
+    let mut days: Vec<(&str, Vec<usize>)> = Vec::new();
+    for i in shown.iter().copied() {
+        let day = split_when(&history[i].when).0;
         match days.iter_mut().find(|(d, _)| *d == day) {
-            Some((_, v)) => v.push(*h),
-            None => days.push((day, vec![*h])),
+            Some((_, v)) => v.push(i),
+            None => days.push((day, vec![i])),
         }
     }
     days
@@ -405,76 +408,120 @@ pub fn FilesScreenWith(model: &FilesModel, pending: Vec<Offer>, members: Vec<Cre
     let compact = w <= 560.0;
     let pad = page_pad(w);
     let cells = kpi_cells(&live_model);
+    let (live_model, members, extras) = (Rc::new(live_model), Rc::new(members), Rc::new(extras.clone()));
+    let history = Rc::new(HistoryView::new(&live_model.history, st.filter.get(), st.peer.get(), w));
     let offers = visible_offers(&live_pending, &st.answered.get());
     let ready = live_model.ready;
-    let page_scroll = cu::remember_scroll_state();
+    let page_list = cu::remember_lazy_list_state();
     match capture_scroll(crate::app::capture::env("EMBER_CR_SCROLL").as_deref()) {
-        Some(CaptureScroll::End) => super::project::ScrollToEnd(page_scroll.clone()),
-        Some(CaptureScroll::To(dp)) => super::project::ScrollToOnce(page_scroll.clone(), dp),
+        Some(CaptureScroll::End) => ListToEnd(page_list.clone(), HISTORY_ITEM + history.lines.len()),
+        Some(CaptureScroll::To(dp)) => ListToOnce(page_list.clone(), dp),
         None => {}
     }
 
     { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().fill_max_height(), {
-        { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(scroll_state = &page_scroll, modifier = Modifier::new().fill_max_width().fill_max_height(), {
-            { use ::compose_rust::ui::Column; Column!(spacing = SP[4], modifier = Modifier::new().fill_max_width().padding(pad), {
-                // On a phone the header keeps the menu button's room beside the title.
-                let subtitle = "연결된 모든 장비 사이에서 파일을 주고받습니다. 휴대폰과 태블릿도 포함됩니다.";
-                let secondary = || {
-                    ShareButton(compact, {
-                        let o = share_open;
-                        move || o.set(true)
-                    });
-                    ThemeButton(&ui);
-                };
-                let primary = || {
-                    let s = st.sheet;
-                    let open = move || s.set(Some(SendDraft::default()));
-                    if compact {
-                        InkIconButton(crate::app::ui::cr::conversation::ICON_SEND_SVG, "보내기", open);
-                    } else {
-                        AppButton("보내기", Some(crate::app::ui::cr::conversation::ICON_SEND_SVG), ButtonKind::Primary, false, true, false, open);
-                    }
-                };
-                if compact || w > 900.0 {
-                    HeaderGap("파일", subtitle, compact, compact, 6.0, compact, || {
-                        secondary();
-                        primary();
-                    });
-                } else {
-                    { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
-                        { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-                            { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0), {
-                                Label("파일", Fs::Xl2, PAGE_TITLE_WEIGHT, None, Some(1));
-                            }) };
+        // The page is one list, so the history makes only the lines in view (NFR-L8): a card in a
+        // scrolling page has no height of its own to keep a list in.
+        let (page_model, page_members, page_st, page_ui) = (live_model.clone(), members.clone(), st.clone(), ui.clone());
+        { use ::compose_rust::ui::LazyColumn; LazyColumn!(state = page_list, modifier = Modifier::new().fill_max_width().fill_max_height(), content = move |page| {
+            // A block of the page: the padding at its sides, and 20 under it.
+            let block = move |top: f32| Modifier::new().fill_max_width().padding_each(pad, top, pad, SP[4]);
+            let (model, st, ui) = (page_model.clone(), page_st.clone(), page_ui.clone());
+            page.item(move || {
+                { use ::compose_rust::ui::Column; Column!(spacing = SP[4], modifier = block(pad), {
+                    // On a phone the header keeps the menu button's room beside the title.
+                    let subtitle = "연결된 모든 장비 사이에서 파일을 주고받습니다. 휴대폰과 태블릿도 포함됩니다.";
+                    let secondary = || {
+                        ShareButton(compact, {
+                            let o = share_open;
+                            move || o.set(true)
+                        });
+                        ThemeButton(&ui);
+                    };
+                    let primary = || {
+                        let s = st.sheet;
+                        let open = move || s.set(Some(SendDraft::default()));
+                        if compact {
+                            InkIconButton(crate::app::ui::cr::conversation::ICON_SEND_SVG, "보내기", open);
+                        } else {
+                            AppButton("보내기", Some(crate::app::ui::cr::conversation::ICON_SEND_SVG), ButtonKind::Primary, false, true, false, open);
+                        }
+                    };
+                    if compact || w > 900.0 {
+                        HeaderGap("파일", subtitle, compact, compact, 6.0, compact, || {
                             secondary();
+                            primary();
+                        });
+                    } else {
+                        { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
+                            { use ::compose_rust::ui::Row; Row!(spacing = SP[1], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+                                { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().weight(1.0), {
+                                    Label("파일", Fs::Xl2, PAGE_TITLE_WEIGHT, None, Some(1));
+                                }) };
+                                secondary();
+                            }) };
+                            Label(subtitle, Fs::Xs, Weight::Regular, Some(paint(ember_theme().palette.muted)), Some(2));
+                            primary();
                         }) };
-                        Label(subtitle, Fs::Xs, Weight::Regular, Some(paint(ember_theme().palette.muted)), Some(2));
-                        primary();
-                    }) };
-                }
-                // The lost server, said on the screen and not only in the send sheet (FR-L27.9).
-                if let Some(line) = server_status(&live_model) {
-                    Banner(&line, Tone::Error);
-                }
-                Cols(
-                    if w > 1279.0 { 4 } else { 2 },
-                    SP[4],
-                    cells.iter().map(|c| -> Part { Box::new(move || KpiView(c, compact)) }).collect(),
-                );
-                Stage(&live_model, &members, extras, &st, &ui, w);
-                let transfers = || TransfersCard(&live_model, &st, ready);
-                let received = || ReceivedCard(&live_model, extras, ready, w);
+                    }
+                    // The lost server, said on the screen and not only in the send sheet (FR-L27.9).
+                    if let Some(line) = server_status(&model) {
+                        Banner(&line, Tone::Error);
+                    }
+                }) };
+            });
+            page.item(move || {
+                { use ::compose_rust::ui::Column; Column!(modifier = block(0.0), {
+                    Cols(
+                        if w > 1279.0 { 4 } else { 2 },
+                        SP[4],
+                        cells.iter().map(|c| -> Part { Box::new(move || KpiView(c, compact)) }).collect(),
+                    );
+                }) };
+            });
+            let (model, extras_stage, st, ui) = (page_model.clone(), extras.clone(), page_st.clone(), page_ui.clone());
+            page.item(move || {
+                { use ::compose_rust::ui::Column; Column!(modifier = block(0.0), {
+                    Stage(&model, &page_members, &extras_stage, &st, &ui, w);
+                }) };
+            });
+            let (model, st) = (page_model.clone(), page_st.clone());
+            page.item(move || {
+                let transfers = || TransfersCard(&model, &st, ready);
+                let received = || ReceivedCard(&model, &extras, ready, w);
                 if side_by_side(w) {
-                    { use ::compose_rust::ui::Row; Row!(spacing = SP[4], modifier = Modifier::new().fill_max_width(), {
+                    { use ::compose_rust::ui::Row; Row!(spacing = SP[4], modifier = block(0.0), {
                         { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.1), content = transfers) };
                         { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), content = received) };
                     }) };
                 } else {
-                    transfers();
-                    received();
+                    { use ::compose_rust::ui::Column; Column!(spacing = SP[4], modifier = block(0.0), {
+                        transfers();
+                        received();
+                    }) };
                 }
-                HistoryCard(&live_model, &st, ready, w);
-            }) };
+            });
+            let (model, st, head, count) = (page_model.clone(), page_st.clone(), history.clone(), history.lines.len());
+            page.item(move || {
+                let none_yet = model.history.is_empty();
+                let card = || HistoryHead(&head, none_yet, &st, ready, w);
+                let bottom = if count == 0 { pad } else { 0.0 };
+                { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().padding_each(pad, 0.0, pad, bottom), {
+                    if count == 0 {
+                        EmberCard(false, true, None, None, None, card);
+                    } else {
+                        CardPiece(CardPart::Top, 0.0, (PAD_CARD_H, PAD_CARD_V), card);
+                    }
+                }) };
+            });
+            page.items(count, move |i| {
+                let bottom = if i + 1 == count { pad } else { 0.0 };
+                { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().fill_max_width().padding_each(pad, 0.0, pad, bottom), {
+                    CardPiece(CardPart::of_row(i, count), SP[2], (PAD_CARD_H, PAD_CARD_V), || {
+                        HistoryLineRow(&page_model.history, history.lines[i], w);
+                    });
+                }) };
+            });
         }) };
         // The incoming offer floats over the page, at the top right (above the tab bar on a phone),
         // and waits while a sheet is open: drawn above the sheet's scrim it stayed bright (F8).
@@ -491,6 +538,36 @@ pub fn FilesScreenWith(model: &FilesModel, pending: Vec<Offer>, members: Vec<Cre
     }) };
 }
 
+/// The page's list item of the history card's head: after the header, the KPIs, the devices and the
+/// transfers.
+const HISTORY_ITEM: usize = 4;
+
+/// Scrolls `list` to `dp` when it enters the composition (review captures). The Renderer stops at
+/// the end of the list.
+#[compose_rust::runtime::Composable]
+fn ListToOnce(list: cu::LazyListState, dp: f32) {
+    compose_rust::runtime::launched_effect(dp.to_bits(), move || async move { list.scroll_to_item(0, dp) });
+}
+
+/// Brings `list` to its end, which is item `last` (review captures). The rows on the way are made
+/// as they come into view, so it asks again until the end is there, and then leaves the list to the
+/// person.
+#[compose_rust::runtime::Composable]
+fn ListToEnd(list: cu::LazyListState, last: usize) {
+    let arrived = remember(|| mutable_state_of(false));
+    let (row, _, more) = (list.first_visible_item(), list.first_visible_item_offset(), list.can_scroll_forward());
+    compose_rust::runtime::side_effect(move || {
+        if arrived.get_untracked() {
+            return;
+        }
+        if row > 0 && !more {
+            arrived.set(true);
+        } else {
+            list.scroll_to_item(last, 0.0);
+        }
+    });
+}
+
 /// The page padding: 16 on a phone, 24 up to 1279, 32 above.
 pub fn page_pad(width_dp: f32) -> f32 {
     if width_dp <= 560.0 {
@@ -504,9 +581,8 @@ pub fn page_pad(width_dp: f32) -> f32 {
 
 
 /// Where `EMBER_CR_SCROLL=<dp|bottom|agents|tray|transfers|history>` starts the screen for
-/// review captures: the page scrolls there with the toolkit's scroll state
-/// (`ScrollState::scroll_to`, compose-rust#385) and every block is composed. Named starts put
-/// that block at the top, by the estimated heights of the blocks above it.
+/// review captures: the page's list scrolls there (`LazyListState::scroll_to_item`). Named starts
+/// put that block at the top, by the estimated heights of the blocks above it.
 fn capture_scroll(value: Option<&str>) -> Option<CaptureScroll> {
     let to = match value.map(str::trim)? {
         "bottom" => return Some(CaptureScroll::End),
@@ -1475,70 +1551,105 @@ fn ReceivedTile(f: &ReceivedFile, at: Option<&str>) {
     }) };
 }
 
-fn HistoryCard(model: &FilesModel, st: &State, ready: bool, w: f32) {
+/// One line of the history card: one transfer, or two side by side on a wide window. It names them
+/// by their place in the model, so nothing is copied for a line that is not on screen (NFR-L8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HistoryLine {
+    first: usize,
+    second: Option<usize>,
+    /// The first line of its day, which carries the day's label.
+    new_day: bool,
+    /// A rule above it: a day after another one.
+    rule: bool,
+}
+
+/// What the history card shows for the filters as they are.
+struct HistoryView {
+    filter: HistoryFilter,
+    peer: usize,
+    /// The device filter's choices.
+    options: Vec<String>,
+    lines: Vec<HistoryLine>,
+}
+
+impl HistoryView {
+    fn new(history: &[HistoryEntry], filter: HistoryFilter, peer: usize, w: f32) -> HistoryView {
+        let mut options = vec!["모든 장비".to_string()];
+        options.extend(history_devices(history));
+        let peer = peer.min(options.len() - 1);
+        let shown: Vec<usize> =
+            (0..history.len()).filter(|i| filter.matches(&history[*i]) && (peer == 0 || options[peer] == history[*i].device)).collect();
+        let cols = if w > 900.0 { 2 } else { 1 };
+        let mut lines = Vec::new();
+        for (day, (_, entries)) in history_days(history, &shown).iter().enumerate() {
+            for (line, pair) in entries.chunks(cols).enumerate() {
+                lines.push(HistoryLine { first: pair[0], second: pair.get(1).copied(), new_day: line == 0, rule: day > 0 && line == 0 });
+            }
+        }
+        HistoryView { filter, peer, options, lines }
+    }
+}
+
+/// The head of the history card: its title, the filters, and why there are no rows.
+fn HistoryHead(view: &HistoryView, none_yet: bool, st: &State, ready: bool, w: f32) {
     let p = ember_theme().palette;
-    let filter = st.filter.get();
-    let peers = history_devices(&model.history);
-    let peer = st.peer.get().min(peers.len());
-    let rows: Vec<&HistoryEntry> = model
-        .history
-        .iter()
-        .filter(|h| filter.matches(h))
-        .filter(|h| peer == 0 || peers.get(peer - 1) == Some(&h.device))
-        .collect();
-    let days = history_days(&rows);
-    let mut options = vec!["모든 장비".to_string()];
-    options.extend(peers.iter().cloned());
-    EmberCard(false, true, None, None, None, || {
-        { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
-            super::home::CardHead(ICON_CLOCK, "전송 기록", || {});
-            // `.fl-hfilter`: the direction filter and the device filter.
-            { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
-                { use ::compose_rust::ui::ScrollRow; ScrollRow!(modifier = Modifier::new().weight(1.0).height(H_CTL + SP[0]), {
-                    for f in HistoryFilter::ALL {
-                        let s = st.filter;
-                        FilterChip(f.label(), f == filter, move || s.set(f));
-                        { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[0])) };
-                    }
-                }) };
-                if w > 560.0 {
-                    let s = st.peer;
-                    { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(200.0), {
-                        super::components::Select(&options[peer], &options, peer, 200.0, move |i| s.set(i));
-                    }) };
+    { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
+        super::home::CardHead(ICON_CLOCK, "전송 기록", || {});
+        // `.fl-hfilter`: the direction filter and the device filter.
+        { use ::compose_rust::ui::Row; Row!(spacing = SP[2], alignment = Alignment::CenterStart, modifier = Modifier::new().fill_max_width(), {
+            { use ::compose_rust::ui::ScrollRow; ScrollRow!(modifier = Modifier::new().weight(1.0).height(H_CTL + SP[0]), {
+                for f in HistoryFilter::ALL {
+                    let s = st.filter;
+                    FilterChip(f.label(), f == view.filter, move || s.set(f));
+                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().width(SP[0])) };
                 }
             }) };
-            if rows.is_empty() {
-                let text = if model.history.is_empty() { empty_text(crate::app::ui::files::Section::History, ready) } else { "조건에 맞는 전송 기록이 없습니다" };
-                Label(text, Fs::Md, Weight::Regular, Some(paint(p.muted)), None);
-            }
-            for (i, (day, entries)) in days.iter().enumerate() {
-                if i > 0 {
-                    { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().fill_max_width().height(1.0).background(paint(p.line))) };
-                }
-                // `.fl-day`: the day label at the left (96 px; above the rows on a phone).
-                let label = || Label(day, Fs::Sm, Weight::Medium, Some(paint(p.text_2)), Some(1));
-                let list = || {
-                    Cols(
-                        if w > 900.0 { 2 } else { 1 },
-                        SP[2],
-                        entries.iter().map(|h| -> Part { let h = *h; Box::new(move || HistoryRow(h)) }).collect(),
-                    )
-                };
-                if w > 560.0 {
-                    { use ::compose_rust::ui::Row; Row!(spacing = SP[4], modifier = Modifier::new().fill_max_width(), {
-                        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(96.0), content = label) };
-                        { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), content = list) };
-                    }) };
-                } else {
-                    { use ::compose_rust::ui::Column; Column!(spacing = SP[0], modifier = Modifier::new().fill_max_width(), {
-                        label();
-                        list();
-                    }) };
-                }
+            if w > 560.0 {
+                let s = st.peer;
+                { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(200.0), {
+                    super::components::Select(&view.options[view.peer], &view.options, view.peer, 200.0, move |i| s.set(i));
+                }) };
             }
         }) };
-    });
+        if view.lines.is_empty() {
+            let text = if none_yet { empty_text(crate::app::ui::files::Section::History, ready) } else { "조건에 맞는 전송 기록이 없습니다" };
+            Label(text, Fs::Md, Weight::Regular, Some(paint(p.muted)), None);
+        }
+    }) };
+}
+
+/// One line of the history card, with its day's label and rule.
+fn HistoryLineRow(history: &[HistoryEntry], line: HistoryLine, w: f32) {
+    let p = ember_theme().palette;
+    // `.fl-day`: the day label at the left (96 px; above the rows on a phone).
+    let label = || {
+        if line.new_day {
+            Label(split_when(&history[line.first].when).0, Fs::Sm, Weight::Medium, Some(paint(p.text_2)), Some(1));
+        }
+    };
+    let entries = || {
+        Cols(
+            if w > 900.0 { 2 } else { 1 },
+            SP[2],
+            std::iter::once(line.first).chain(line.second).map(|i| -> Part { Box::new(move || HistoryRow(&history[i])) }).collect(),
+        )
+    };
+    { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().fill_max_width(), {
+        if line.rule {
+            { use ::compose_rust::ui::Spacer; Spacer!(modifier = Modifier::new().fill_max_width().height(1.0).background(paint(p.line))) };
+        }
+        if w > 560.0 {
+            { use ::compose_rust::ui::Row; Row!(spacing = SP[4], modifier = Modifier::new().fill_max_width(), {
+                { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(96.0), content = label) };
+                { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().weight(1.0), content = entries) };
+            }) };
+        } else {
+            { use ::compose_rust::ui::Column; Column!(spacing = SP[0], modifier = Modifier::new().fill_max_width(), {
+                label();
+                entries();
+            }) };
+        }
+    }) };
 }
 
 fn HistoryRow(h: &HistoryEntry) {
@@ -2139,7 +2250,7 @@ mod tests {
     fn fr_l27_10_the_phone_title_has_no_extra_row_above_it() {
         let src = include_str!("files.rs");
         let production = &src[..src.find("#[cfg(test)]").unwrap()];
-        let head = &production[production.find("ScrollColumn!(scroll_state = &page_scroll,").unwrap()..];
+        let head = &production[production.find("LazyColumn!(state = page_list,").unwrap()..];
         let head = &head[..head.find("HeaderGap(").unwrap()];
         assert!(!head.contains("Spacer()"), "no row of the screen's own above the header");
         assert!(production.contains("HeaderGap(\"파일\""));
@@ -2346,7 +2457,7 @@ mod tests {
         assert_eq!(capture_scroll(Some("junk")), None);
         let production = include_str!("files.rs").split("#[cfg(test)]").next().unwrap();
         assert!(!production.contains(concat!("skip", ".show(")));
-        assert!(production.contains("ScrollColumn!(scroll_state = &page_scroll, modifier = Modifier::new().fill_max_width().fill_max_height(),"));
+        assert!(production.contains("LazyColumn!(state = page_list, modifier = Modifier::new().fill_max_width().fill_max_height(),"));
     }
 
     #[test]
@@ -2366,9 +2477,8 @@ mod tests {
         assert_eq!(FileKind::of("noext"), FileKind::Doc);
         assert_eq!(split_when("어제 22:10"), ("어제", "22:10"));
         let (m, _) = sample_model();
-        let rows: Vec<&HistoryEntry> = m.history.iter().collect();
-        let days = history_days(&rows);
-        assert_eq!(days.iter().map(|(d, v)| (d.as_str(), v.len())).collect::<Vec<_>>(), vec![("오늘", 1), ("어제", 2)]);
+        let days = history_days(&m.history, &[0, 1, 2]);
+        assert_eq!(days.iter().map(|(d, v)| (*d, v.len())).collect::<Vec<_>>(), vec![("오늘", 1), ("어제", 2)]);
         assert_eq!(history_devices(&m.history).len(), 3);
         assert_eq!(route_line(Some(PathKind::Direct)), "종단 간 암호화 \u{b7} P2P 직접 연결");
     }
@@ -2426,13 +2536,65 @@ mod tests {
             .collect()
     }
 
+    /// The texts of the rows the renderer asks the screen's lists for (NFR-L8), after `batches`.
+    fn asked_rows(host: &mut Host, batches: &[&Vec<Mutation<'_>>]) -> Vec<String> {
+        use super::super::transcript_list::tests::range_handler;
+        use compose_rust::EventPayload;
+        let lists: std::collections::HashMap<u32, u64> = batches.iter().flat_map(|b| b.iter()).filter_map(range_handler).collect();
+        let mut all = Vec::new();
+        for (list, handler) in lists {
+            let ask = HostEvent::new(list, handler, EventPayload::RangeRequested { start: 0, count: 40 });
+            let (bytes, _) = host.dispatch(ask).expect("the rows");
+            all.extend(texts(&decode_batch(bytes).expect("decode")));
+        }
+        all
+    }
+
+    /// The history as `n` transfers, a hundred a day.
+    fn long_history(n: usize) -> FilesModel {
+        let (model, _) = sample_model();
+        let base = model.history[0].clone();
+        let history = (0..n)
+            .map(|i| HistoryEntry { name: format!("file-{i}.pdf"), when: format!("{}일전 10:{:02}", i / 100, i % 60), ..base.clone() })
+            .collect();
+        FilesModel { history, ..model }
+    }
+
+    #[test]
+    fn nfr_l8_ten_times_the_transfer_history_makes_no_more_nodes() {
+        let _guard = crate::app::services::test_guard();
+        // The screen takes its model by reference and keeps its own copy for the rows, so an entry
+        // that is not drawn holds its names and times, and its place in a line.
+        super::super::bounded::assert_bounded("transfer history", 200, 640, |n| {
+            let model = Rc::new(long_history(n));
+            move || FilesScreenWith(&model, Vec::new(), Vec::new(), &Extras::default())
+        });
+    }
+
+    #[test]
+    fn nfr_l8_a_history_line_names_its_transfers_and_the_filters_still_hold() {
+        let model = long_history(150);
+        let wide = HistoryView::new(&model.history, HistoryFilter::All, 0, 1440.0);
+        assert_eq!(wide.lines.len(), 75, "two transfers a line");
+        assert_eq!(wide.lines[0], HistoryLine { first: 0, second: Some(1), new_day: true, rule: false });
+        assert_eq!(wide.lines[50], HistoryLine { first: 100, second: Some(101), new_day: true, rule: true });
+        let phone = HistoryView::new(&model.history, HistoryFilter::All, 0, 390.0);
+        assert_eq!(phone.lines.len(), 150);
+        // A device that left the history falls back to the last one there is, as before.
+        let peer = HistoryView::new(&model.history, HistoryFilter::All, 9, 390.0);
+        assert_eq!((peer.peer, peer.lines.len()), (1, 150));
+        assert!(HistoryView::new(&[], HistoryFilter::All, 3, 390.0).lines.is_empty());
+    }
+
     #[test]
     fn fr_l27_the_files_screen_shows_the_sections_and_says_what_is_not_ready() {
         use compose_rust::{EventPayload, WindowHeightClass, WindowSizeClass};
         let _guard = crate::app::services::test_guard();
         compose_rust::window::reset_window_size();
         let mut host = Host::new(|| Box::new(Recomposer::new(FilesScreen)));
-        let mut all = texts(&decode_batch(host.rebuild().expect("rebuild")).expect("decode"));
+        let built = host.rebuild().expect("rebuild").to_vec();
+        let built = decode_batch(&built).expect("decode");
+        let mut all = texts(&built);
         let event = HostEvent::new(0, 0, EventPayload::WindowSizeChanged {
                 width_dp: 1440.0,
                 height_dp: 900.0,
@@ -2443,8 +2605,10 @@ mod tests {
                 safe_area_trailing: 0.0,
                 safe_area_bottom: 0.0,
             });
-        let (bytes, _) = host.dispatch(event).expect("dispatch");
-        all.extend(texts(&decode_batch(bytes).expect("decode")));
+        let sized = host.dispatch(event).expect("dispatch").0.to_vec();
+        let sized = decode_batch(&sized).expect("decode");
+        all.extend(texts(&sized));
+        all.extend(asked_rows(&mut host, &[&built, &sized]));
         let has = |want: &str| all.iter().any(|t| t.contains(want));
         for want in ["파일", "장비", "에이전트에게 보내기", "전송 중", "받은 파일", "전송 기록", UNAVAILABLE] {
             assert!(has(want), "missing {want}: {all:?}");
@@ -2506,7 +2670,11 @@ mod tests {
                 FilesScreenWith(&model, Vec::new(), Vec::new(), &Extras::default());
             }))
         });
-        texts(&decode_batch(host.rebuild().expect("rebuild")).expect("decode"))
+        let built = host.rebuild().expect("rebuild").to_vec();
+        let built = decode_batch(&built).expect("decode");
+        let mut all = texts(&built);
+        all.extend(asked_rows(&mut host, &[&built]));
+        all
     }
 
     #[test]

@@ -90,6 +90,8 @@ pub const WEB_BAD: &str = "서버 자신의 http 주소만 쓸 수 있습니다.
 pub const WEB_NONE: &str = "정해진 웹 화면 주소가 없습니다";
 pub const WEB_IDLE: &str = "지금은 이 포트가 열려 있지 않습니다. 서버에서 CLI의 웹 화면을 켠 뒤 다시 확인을 누르세요.";
 pub const WEB_CHECK: &str = "다시 확인";
+/// Under the emptied field of a set address, before 저장.
+pub const WEB_REMOVES: &str = "비운 채 저장하면 주소와 함께 이 CLI의 웹 화면 기록도 지워집니다.";
 pub const WEB_SAVE: &str = "저장";
 pub const WEB_SAVE_FAILED: &str = "웹 화면 주소를 저장하지 못했습니다";
 pub const FIELD_SKILL_DIR: &str = "스킬 폴더 (SKILL.md)";
@@ -399,6 +401,11 @@ pub fn web_address(text: &str) -> Result<Option<CliWeb>, BadWebAddress> {
         return Err(BadWebAddress);
     }
     Ok(Some(CliWeb { port, path, screen: None }))
+}
+
+/// Whether saving `text` removes the address `set` and the CLI's web screen ([`WEB_REMOVES`]).
+pub fn removes_web(set: Option<&CliWeb>, text: &str) -> bool {
+    set.is_some() && web_address(text) == Ok(None)
 }
 
 /// The field's text for a set address.
@@ -1452,6 +1459,16 @@ mod tests {
     }
 
     #[test]
+    fn fr_s21_1_saving_an_emptied_field_is_told_to_remove_the_screen() {
+        let set = CliWeb { port: 8888, path: "/lab".into(), screen: Some("cli-jupyter".into()) };
+        assert!(removes_web(Some(&set), " "));
+        for text in ["8888/lab", "9000", "https://x"] {
+            assert!(!removes_web(Some(&set), text), "{text}");
+        }
+        assert!(!removes_web(None, ""), "nothing is set, so nothing is removed");
+    }
+
+    #[test]
     fn fr_s21_1_a_cli_registers_with_its_page_and_a_skill_without() {
         let cli = registration(false, "jupyter", "", "8888/lab").unwrap();
         assert_eq!(cli.web, Some(CliWeb { port: 8888, path: "/lab".into(), screen: None }));
@@ -1977,7 +1994,7 @@ mod tests {
     #[test]
     fn nfr_l4_tools_text_has_no_em_dash_and_no_plain_da_endings() {
         let mut all: Vec<&str> = vec![
-            TITLE, SUBTITLE, RULE_NOTE, SHEET_RULE, SERVER_NOTE, RELAY_NOTE, SKILL_INTRO, ADD_LABEL, ADD_CLI_INTRO, ADD_SKILL_INTRO, REC_SKILLS_HEAD, REC_SKILLS_NOTE, REC_REGISTER, PREFILL_INTRO, REGISTER_FAILED, FIELD_WEB, WEB_HEAD, WEB_NOTE, WEB_BAD, WEB_NONE, WEB_IDLE, WEB_CHECK, WEB_SAVE, WEB_SAVE_FAILED, ACCESS, DEFAULT_ROW, DEFAULT_HINT, PROJECTS_HEAD,
+            TITLE, SUBTITLE, RULE_NOTE, SHEET_RULE, SERVER_NOTE, RELAY_NOTE, SKILL_INTRO, ADD_LABEL, ADD_CLI_INTRO, ADD_SKILL_INTRO, REC_SKILLS_HEAD, REC_SKILLS_NOTE, REC_REGISTER, PREFILL_INTRO, REGISTER_FAILED, FIELD_WEB, WEB_HEAD, WEB_NOTE, WEB_BAD, WEB_NONE, WEB_IDLE, WEB_CHECK, WEB_REMOVES, WEB_SAVE, WEB_SAVE_FAILED, ACCESS, DEFAULT_ROW, DEFAULT_HINT, PROJECTS_HEAD,
             AGENTS_HEAD, AGENTS_HINT, SESSIONS_HEAD, SESSIONS_HINT, READ_ONLY_NOTE, EMPTY_SECTION, NO_SESSIONS, LOADING,
             LOAD_FAILED, SAVE_FAILED, SCOPE_TITLE, PROJECT_SCOPE_HINT, PROJECT_SCOPE_INTRO, SESSION_SCOPE_INTRO,
             SESSION_FOLLOWS, OPEN_IN_TOOLS, SESSION_OPEN, SESSION_TOOLS_BUTTON, ADD_TOOL, RULES, RUNS_ON_SERVER, REC_REGISTERED, REC_NOT_REGISTERED, REC_NONE,

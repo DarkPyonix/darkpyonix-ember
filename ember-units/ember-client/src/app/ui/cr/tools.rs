@@ -1129,7 +1129,9 @@ fn CliWebBox(entry: &ToolEntry, editable: bool, sample: bool, catalog: MutableSt
         let start = start.clone();
         remember_with_key(format!("{}:web", entry.id), move || mutable_state_of(start))
     };
-    let bad = web_address(&text.get()).is_err();
+    let typed = text.get();
+    let bad = web_address(&typed).is_err();
+    let removes = removes_web(entry.web.as_ref(), &typed);
     { use ::compose_rust::ui::Column; Column!(spacing = 6.0, modifier = Modifier::new()
             .fill_max_width()
             .background(paint(p.surface_2))
@@ -1166,6 +1168,9 @@ fn CliWebBox(entry: &ToolEntry, editable: bool, sample: bool, catalog: MutableSt
             });
             if bad {
                 Label(WEB_BAD, Fs::Xs, Weight::Regular, Some(paint(p.red.strong)), None);
+            }
+            if removes {
+                Label(WEB_REMOVES, Fs::Xs, Weight::Regular, Some(paint(p.red.strong)), None);
             }
             let id = entry.id.clone();
             AppButton(WEB_SAVE, None, ButtonKind::Default, true, !bad, false, move || {

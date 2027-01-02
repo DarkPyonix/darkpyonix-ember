@@ -90,6 +90,14 @@ pub enum TransferResult {
     Cancelled,
 }
 
+/// Why a transfer ended, where the result alone does not say it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndReason {
+    /// The other device was removed from the allowed devices (`FR-F9`).
+    DeviceRemoved,
+}
+
 /// One row in the transfer history (`FR-F8`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryRecord {
@@ -99,6 +107,8 @@ pub struct HistoryRecord {
     pub direction: TransferDirection,
     pub size: u64,
     pub result: TransferResult,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<EndReason>,
     pub timestamp_ms: i64,
 }
 

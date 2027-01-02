@@ -16,7 +16,7 @@ use compose_rust::{Alignment, SpaceRole};
 use crate::core::channels::{CreatedInvite, Guest, GuestDoorState, Invite};
 
 use super::components::{
-    AppButton, ApplyFieldReset, ButtonKind, copy_notice, Choice, ChoiceButton, ChoiceRow, EmberField, EmberSheet, FieldOptions, FieldReset, Label, Pill, PillTone, SheetFooter, COPY_LABEL,
+    AppButton, ApplyFieldReset, ButtonKind, copy_notice, Choice, ChoiceButton, ChoiceRow, EmberField, EmberSheetSized, FieldOptions, FieldReset, Label, Pill, PillTone, SheetFooter, COPY_LABEL, SHEET_WIDTH_DEFAULT,
 };
 use super::notice;
 use super::theme::*;
@@ -376,7 +376,7 @@ pub fn MembersSheet(channel: &str, channel_name: &str, st: &OwnerState, live: bo
         super::components::SHEET_HEADER_CHROME_H + super::components::SHEET_FOOTER_H,
     )
     .min(900.0);
-    EmberSheet(&format!("{channel_name} 멤버/게스트"), st.open.get(), close.clone(), None, || {
+    EmberSheetSized(format!("{channel_name} 멤버/게스트").as_str(), st.open.get(), SHEET_WIDTH_DEFAULT, false, close.clone(), None, || {
         { use ::compose_rust::ui::ScrollColumn; ScrollColumn!(modifier = Modifier::new().fill_max_width().max_height(body_h), {
                 { use ::compose_rust::ui::Column; Column!(spacing = SP[3], modifier = Modifier::new().fill_max_width().padding(SP[4]), {
                     if !live {

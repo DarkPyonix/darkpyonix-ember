@@ -71,6 +71,8 @@ fn describe(command: &HostCommand) -> String {
         HostCommand::Widget(uri, generation, WidgetEvent::CodeSaveRequested { version }) => {
             format!("save {} generation {generation} version {version}", uri.path)
         }
+        HostCommand::Widget(uri, _, WidgetEvent::CodeDelaySaveRequested { .. }) => format!("delay save {}", uri.path),
+        HostCommand::WriteSetting { scope, key, value } => format!("set {scope:?} {key} {}", value.clone().unwrap_or_default()),
         HostCommand::Widget(uri, _, _) => format!("widget event {}", uri.path),
         HostCommand::Restore { path, text } => format!("restore {path} text {text:?}"),
         HostCommand::RestoreWithBase { path, text, base } => format!("restore {path} text {text:?} base {base:?}"),
@@ -285,6 +287,102 @@ fn fr_l31_the_save_chord_on_the_page_asks_the_session_to_save_the_active_documen
     page.press_save();
     let sent = page.sent();
     assert!(sent.contains(&format!("save {FILE} generation 7 version 0")), "{sent:?}");
+}
+
+/// Gives the page a user's settings.json, as the host does once it was read or saved.
+fn set_user_settings(page: &mut Page, text: &str) {
+    {
+        let host = page.host();
+        let mut state = host.state.lock().unwrap();
+        state.settings.scopes.user = crate::editor::settings::parse_layer(text).expect("settings");
+        state.settings.revision += 1;
+    }
+    page.redraw();
+}
+
+fn saves(sent: Vec<String>) -> Vec<String> {
+    sent.into_iter().filter(|c| c.starts_with("save") || c.starts_with("delay save")).collect()
+}
+
+// FR-L31.17, #1652: the settings file decides 자동 저장. Turning it on saves what is unsaved, and so does
+// leaving the window in the two focus modes; the ⋯ menu writes the setting.
+#[test]
+fn fr_l31_17_auto_save_follows_the_settings() {
+    use crate::app::ui::editor_states::{view, AutoSave};
+    let _guard = crate::app::services::test_guard();
+    let mut page = Page::open();
+    page.click_row();
+    page.deliver(opened(7));
+    set_user_settings(&mut page, "{}");
+    let dirty = || SessionUpdate::Dirty { uri: uri(), dirty: true };
+    page.deliver(dirty());
+    page.sent();
+    let s = super::shared();
+    let save = format!("save {FILE} generation 7 version 0");
+
+    set_user_settings(&mut page, r#"{ "files.autoSave": "afterDelay", "files.autoSaveDelay": 5 }"#);
+    assert_eq!(view::auto_save(&s), AutoSave::AfterDelay);
+    assert_eq!(saves(page.sent()), [format!("delay save {FILE}")], "turned on with an unsaved file");
+    set_user_settings(&mut page, r#"{ "files.autoSave": "onWindowChange" }"#);
+    assert_eq!(saves(page.sent()), [save.clone()]);
+    set_user_settings(&mut page, r#"{ "files.autoSave": "onWindowChange", "editor.tabSize": 2 }"#);
+    assert_eq!(saves(page.sent()), Vec::<String>::new(), "another setting is no reason to save");
+
+    view::set_auto_save(&s, AutoSave::Off);
+    assert!(page.sent().contains(&"set User files.autoSave \"off\"".to_string()));
+    page.host().state.lock().unwrap().settings.scopes.workspace = crate::editor::settings::parse_layer(r#"{ "files.autoSave": "off" }"#).unwrap();
+    view::set_auto_save(&s, AutoSave::OnFocusChange);
+    assert!(page.sent().contains(&"set Workspace files.autoSave \"onFocusChange\"".to_string()), "where it is set, it is changed");
+}
+
+// FR-L31.6: leaving a window of the editor saves in the two focus modes, a torn-off window included.
+#[test]
+fn fr_l31_6_leaving_a_window_saves_what_is_unsaved() {
+    use crate::app::open_editors;
+    let _guard = crate::app::services::test_guard();
+    let mut w = TwoWindows::open();
+    let keys: Vec<u64> = crate::app::ui::coexist::shared_ui().editors.get_untracked().iter().map(|e| e.key).collect();
+    for (mode, saved) in [("onWindowChange", true), ("onFocusChange", true), ("off", false)] {
+        for key in &keys {
+            open_editors::set_active(*key, true);
+        }
+        set_user_settings(&mut w.page, &format!(r#"{{ "files.autoSave": "{mode}" }}"#));
+        for key in &keys {
+            w.page.deliver(SessionUpdate::Dirty { uri: UriComponents::remote("test", "/w/b.rs"), dirty: true });
+            w.page.sent();
+            open_editors::set_active(*key, false);
+            w.page.redraw();
+            let sent = saves(w.page.sent());
+            assert_eq!(sent.iter().any(|c| c.starts_with("save /w/b.rs")), saved, "{mode}: {sent:?}");
+        }
+    }
+}
+
+// FR-L31.17, #1652: `editor.wordWrap` reaches the code editor, and goes away with the setting.
+#[test]
+fn fr_l31_17_word_wrap_reaches_the_code_editor() {
+    use dioxus_compose::protocol::{Mutation, PropertyValue, decode_batch};
+    use dioxus_compose::schema::PropertyKind;
+    let _guard = crate::app::services::test_guard();
+    drop(Page::open());
+    let mut page = dioxus_compose::Host::html(app, super::page::config);
+    page.rebuild().expect("rebuild");
+    let s = super::shared();
+    s.host.state.lock().unwrap().settings.scopes.user =
+        crate::editor::settings::parse_layer(r#"{ "editor.wordWrap": "bounded", "editor.wordWrapColumn": 60 }"#).unwrap();
+    super::page::open_tab_file(&s, FILE);
+    s.host.state.lock().unwrap().updates.push(opened(7));
+    crate::app::editor_host::redraw(s.revision);
+    let mut wrap = None;
+    for frame in 1..=6_u64 {
+        let batch = page.render_frame(frame * 16_000_000).expect("render").to_vec();
+        for record in decode_batch(&batch).expect("decode") {
+            if let Mutation::SetProp { property: PropertyKind::WordWrap, value: PropertyValue::Integer(value), .. } = record {
+                wrap = Some(value);
+            }
+        }
+    }
+    assert_eq!(wrap, Some(compose_rust::code::WordWrap::Bounded(60).to_value()));
 }
 
 /// The nodes a batch made as code editors, and the nodes it asks the renderer to focus.

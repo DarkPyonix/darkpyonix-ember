@@ -2,8 +2,7 @@
 //! Code-OSS does: a failed save (with 다시 시도), a change on disk while the buffer has unsaved edits
 //! (비교, 덮어쓰기, 디스크 버전으로 되돌리기; a clean buffer reloads without asking), a file deleted on
 //! disk (the tab is struck through and says 삭제됨), a lost connection (a banner with 다시 연결), and
-//! auto-save (Code-OSS `files.autoSave`: off, afterDelay with `files.autoSaveDelay` 1000 ms, and
-//! onFocusChange).
+//! auto-save (`files.autoSave` and `files.autoSaveDelay` of the settings, FR-L31.17).
 //!
 //! The pure parts are here and tested in `ember-units/ember-client/tests/app_fr_l31_save_states.rs`; [`view`] draws them and is
 //! called from the window (`editor_workbench.rs`) at a few points only, so the window's own code
@@ -12,45 +11,16 @@
 use std::collections::HashMap;
 
 use crate::editor::ExternalChange;
-use serde::{Deserialize, Serialize};
 
-/// Code-OSS `files.autoSave`. Stored per device with the keymap (`Prefs::auto_save`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum AutoSave {
-    /// `off`, Code-OSS's default.
-    #[default]
-    #[serde(rename = "off")]
-    Off,
-    /// `afterDelay`: a dirty document is saved [`AUTO_SAVE_DELAY_MS`] after the last edit.
-    #[serde(rename = "afterDelay")]
-    AfterDelay,
-    /// `onFocusChange`: a dirty document is saved when its editor stops being the active one.
-    #[serde(rename = "onFocusChange")]
-    OnFocusChange,
-}
+pub use crate::editor::settings::AutoSave;
 
-/// Code-OSS's default `files.autoSaveDelay`.
-pub const AUTO_SAVE_DELAY_MS: u64 = 1000;
-
-impl AutoSave {
-    pub const ALL: [AutoSave; 3] = [AutoSave::Off, AutoSave::AfterDelay, AutoSave::OnFocusChange];
-
-    /// The Code-OSS setting value.
-    pub fn setting(self) -> &'static str {
-        match self {
-            AutoSave::Off => "off",
-            AutoSave::AfterDelay => "afterDelay",
-            AutoSave::OnFocusChange => "onFocusChange",
-        }
-    }
-
-    /// The menu label.
-    pub fn label(self) -> &'static str {
-        match self {
-            AutoSave::Off => "끄기",
-            AutoSave::AfterDelay => "입력을 멈추고 1초 뒤",
-            AutoSave::OnFocusChange => "다른 탭으로 옮길 때",
-        }
+/// The name of a mode in the ⋯ menu and the palette.
+pub fn auto_save_label(mode: AutoSave) -> &'static str {
+    match mode {
+        AutoSave::Off => "끄기",
+        AutoSave::AfterDelay => "입력을 멈춘 뒤",
+        AutoSave::OnFocusChange => "다른 탭으로 옮길 때",
+        AutoSave::OnWindowChange => "다른 창으로 옮길 때",
     }
 }
 
@@ -61,6 +31,10 @@ pub enum SaveTrigger {
     Delay,
     /// The document's editor stopped being the active one.
     FocusChange,
+    /// A window of the editor stopped being the active one.
+    WindowChange,
+    /// The setting was turned on, or changed to another mode.
+    ModeChange,
 }
 
 /// Whether an auto-save for `trigger` saves a document now. Only a dirty document is saved; one whose
@@ -69,7 +43,10 @@ pub enum SaveTrigger {
 pub fn should_auto_save(mode: AutoSave, trigger: SaveTrigger, dirty: bool, external: Option<ExternalChange>) -> bool {
     let wanted = matches!(
         (mode, trigger),
-        (AutoSave::AfterDelay, SaveTrigger::Delay) | (AutoSave::OnFocusChange, SaveTrigger::FocusChange)
+        (AutoSave::AfterDelay, SaveTrigger::Delay)
+            | (AutoSave::OnFocusChange, SaveTrigger::FocusChange)
+            | (AutoSave::OnFocusChange | AutoSave::OnWindowChange, SaveTrigger::WindowChange)
+            | (AutoSave::AfterDelay | AutoSave::OnFocusChange | AutoSave::OnWindowChange, SaveTrigger::ModeChange)
     );
     wanted && dirty && external.is_none()
 }
@@ -440,7 +417,7 @@ pub mod view {
 
     use super::{
         compare_rows, compare_title, connection_banner, doc_bar, manual_save_gate, reconnect_plan, should_auto_save, visible_compare_rows,
-        AutoSave, AutoSaveTimer, BarTone, CompareKind, CompareView, DocAction, Reconnect, SaveTrigger, TabBuffer, AUTO_SAVE_DELAY_MS, LOST_SAVE_NOTICE,
+        AutoSave, AutoSaveTimer, BarTone, CompareKind, CompareView, DocAction, Reconnect, SaveTrigger, TabBuffer, LOST_SAVE_NOTICE,
     };
     use crate::app::editor_host::HostCommand;
     use crate::app::ui::editor::base_name;
@@ -449,7 +426,6 @@ pub mod view {
 
     #[derive(Clone, Copy)]
     struct Ui {
-        auto_save: Signal<AutoSave>,
         compare: Signal<Option<CompareView>>,
     }
 
@@ -457,6 +433,10 @@ pub mod view {
     static TIMER: crate::app::open_editors::PerWindow<RefCell<AutoSaveTimer>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(AutoSaveTimer::default()));
     /// The tab that was current on the last render, for onFocusChange.
     static LAST_CURRENT: crate::app::open_editors::PerWindow<RefCell<Option<String>>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(None));
+    /// The windows of the editor that were active on the last render, for onWindowChange.
+    static LAST_ACTIVE: crate::app::open_editors::PerWindow<RefCell<Vec<u32>>> = crate::app::open_editors::PerWindow::new(|| RefCell::new(Vec::new()));
+    /// The mode on the last render, once the settings were read.
+    static LAST_MODE: crate::app::open_editors::PerWindow<Cell<Option<AutoSave>>> = crate::app::open_editors::PerWindow::new(|| Cell::new(None));
     /// The host's reconnect count the window has already acted on.
     static RECONNECTS_SEEN: crate::app::open_editors::PerWindow<Cell<u64>> = crate::app::open_editors::PerWindow::new(|| Cell::new(0));
 
@@ -467,7 +447,6 @@ pub mod view {
             }
             let root = ScopeId::ROOT;
             let ui = Ui {
-                auto_save: Signal::new_in_scope(crate::app::services::services().ui.prefs.get_untracked().auto_save, root),
                 compare: Signal::new_in_scope(None, root),
             };
             cell.set(Some(ui));
@@ -488,6 +467,38 @@ pub mod view {
         let bridge = s.bridge.borrow();
         let doc = bridge.document(&uri)?;
         Some((uri, doc.generation, doc.dirty, doc.external_change))
+    }
+
+    /// The auto-save settings of the document `path`, by its language.
+    fn settings_of(s: &Shared, path: &str) -> crate::editor::settings::EditorSettings {
+        let language = s.uris.borrow().get(path).and_then(|u| s.bridge.borrow().document(u).map(|d| d.language_id.clone()));
+        s.host.state.lock().unwrap().settings.editor(language.as_deref())
+    }
+
+    /// Save `path` when its settings want a save for `trigger` and nothing stands against it.
+    fn auto_save_document(s: &Shared, path: &str, trigger: SaveTrigger) {
+        let Some((uri, _, dirty, external)) = doc_state(s, path) else { return };
+        let mode = settings_of(s, path).auto_save;
+        if connection_lost(s) || !should_auto_save(mode, trigger, dirty, external) {
+            return;
+        }
+        // As in Code-OSS, a save for the delay does not format (`SaveReason.AUTO`).
+        if mode == AutoSave::AfterDelay {
+            let event = s.bridge.borrow().on_delay_save_requested(&uri);
+            if let Some((uri, generation, event)) = event {
+                s.host.send(HostCommand::Widget(uri, generation, event));
+            }
+        } else {
+            send_save(s, path);
+        }
+    }
+
+    /// The same for every open document.
+    fn auto_save_all(s: &Shared, trigger: SaveTrigger) {
+        let paths: Vec<String> = s.uris.borrow().keys().cloned().collect();
+        for path in paths {
+            auto_save_document(s, &path, trigger);
+        }
     }
 
     /// Send the save of `path` without any check (다시 시도, 덮어쓰기, auto-save).
@@ -517,16 +528,18 @@ pub mod view {
         }
     }
 
-    /// The person typed in `path`: with afterDelay a save is due [`AUTO_SAVE_DELAY_MS`] after the last
+    /// The person typed in `path`: with afterDelay a save is due `files.autoSaveDelay` after the last
     /// edit. The wait runs on the app runtime and hands its number back through the host state.
     pub fn edited(s: &Shared, path: &str) {
-        if *ui().auto_save.read() != AutoSave::AfterDelay {
+        let settings = settings_of(s, path);
+        if settings.auto_save != AutoSave::AfterDelay {
             return;
         }
+        let delay = std::time::Duration::from_millis(settings.auto_save_delay_ms);
         let seq = TIMER.with(|t| t.borrow_mut().edited(path));
         let (state, revision, path) = (s.host.state.clone(), s.revision, path.to_owned());
         crate::app::services::services().rt.spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(AUTO_SAVE_DELAY_MS)).await;
+            tokio::time::sleep(delay).await;
             state.lock().unwrap().autosave_due.push((path, seq));
             crate::app::editor_host::redraw(revision);
         });
@@ -560,23 +573,31 @@ pub mod view {
                 };
             }
         }
-        let mode = *ui().auto_save.read();
         for (path, seq) in due {
-            if !TIMER.with(|t| t.borrow_mut().fire(&path, seq)) || connection_lost(s) {
-                continue;
+            if TIMER.with(|t| t.borrow_mut().fire(&path, seq)) {
+                auto_save_document(s, &path, SaveTrigger::Delay);
             }
-            if let Some((_, _, dirty, external)) = doc_state(s, &path)
-                && should_auto_save(mode, SaveTrigger::Delay, dirty, external) {
-                    send_save(s, &path);
-                }
         }
         let previous = LAST_CURRENT.with(|l| l.replace(current.map(str::to_owned)));
-        if let Some(previous) = previous.filter(|p| Some(p.as_str()) != current)
-            && !connection_lost(s)
-                && let Some((_, _, dirty, external)) = doc_state(s, &previous)
-                    && should_auto_save(mode, SaveTrigger::FocusChange, dirty, external) {
-                        send_save(s, &previous);
-                    }
+        if let Some(previous) = previous.filter(|p| Some(p.as_str()) != current) {
+            auto_save_document(s, &previous, SaveTrigger::FocusChange);
+        }
+        let active: Vec<u32> = s.windows().iter().map(|w| w.window).filter(|w| crate::app::open_editors::is_active_in(*w)).collect();
+        let left = LAST_ACTIVE.with(|l| l.replace(active.clone())).iter().any(|w| !active.contains(w));
+        if left {
+            auto_save_all(s, SaveTrigger::WindowChange);
+        }
+        // Code-OSS saves what is unsaved when the setting is turned on. The first reading of the settings
+        // is not such a change.
+        let mode = {
+            let state = s.host.state.lock().unwrap();
+            (state.settings.revision > 0).then(|| state.settings.editor(None).auto_save)
+        };
+        if let Some(mode) = mode
+            && LAST_MODE.with(|l| l.replace(Some(mode))).is_some_and(|last| last != mode)
+        {
+            auto_save_all(s, SaveTrigger::ModeChange);
+        }
         if let Some((path, result)) = compare {
             let mut sig = ui().compare;
             let waiting = matches!(sig.read().as_ref(), Some(CompareView::Loading { path: p }) if *p == path);
@@ -765,32 +786,35 @@ pub mod view {
     }
 
     /// The current 자동 저장 mode, for the palette's rows (FR-L31.38).
-    pub fn auto_save() -> AutoSave {
-        *ui().auto_save.read()
+    pub fn auto_save(s: &Shared) -> AutoSave {
+        s.host.state.lock().unwrap().settings.editor(None).auto_save
     }
 
-    /// Choose a 자동 저장 mode, as the submenu does, and save it per device.
-    pub fn set_auto_save(mode: AutoSave) {
-        let mut sig = ui().auto_save;
-        sig.set(mode);
-        crate::app::services::services().ui.update_prefs(|p| p.auto_save = mode);
+    /// Choose a 자동 저장 mode, as the submenu does: `files.autoSave` is written where it is set, the
+    /// workspace's settings.json or the user's, as Code-OSS's own toggle does.
+    pub fn set_auto_save(s: &Shared, mode: AutoSave) {
+        use crate::editor::SettingsScope;
+        let winning = s.host.state.lock().unwrap().settings.scopes.winning_scope("files.autoSave");
+        let target = if winning == Some(SettingsScope::Workspace) { SettingsScope::Workspace } else { SettingsScope::User };
+        crate::app::ui::editor_settings::view::write(s, target, "files.autoSave", Some(mode.setting().into()));
     }
 
-    /// The 자동 저장 submenu of the ⋯ menu (#795), saved per device like the keymap.
+    /// The 자동 저장 submenu of the ⋯ menu (#795).
     pub fn menu_items(s: &Shared) -> Element {
-        let current = *ui().auto_save.read();
+        let current = auto_save(s);
         rsx! {
             for mode in AutoSave::ALL {
                 {
                     let mut menu_open = s.menu_open;
+                    let s = s.clone();
                     let selected = mode == current;
                     rsx! {
                         button { key: "{mode.setting()}", role: "menuitemradio", "aria-checked": "{selected}", onclick: move |_| {
                             menu_open.set(false);
-                            set_auto_save(mode);
+                            set_auto_save(&s, mode);
                         },
                             span { class: "ed-mchk", if selected { {icon_tone("check", 14, "text")} } }
-                            span { class: "spacer", "{mode.label()}" }
+                            span { class: "spacer", "{super::auto_save_label(mode)}" }
                         }
                     }
                 }

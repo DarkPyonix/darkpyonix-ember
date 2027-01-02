@@ -255,6 +255,9 @@ pub enum WidgetEvent {
     CodeHovered { decoration: u64, pos: WidgetPos, phase: HoverPhase },
     /// Cmd/Ctrl+S.
     CodeSaveRequested { version: u32 },
+    /// An auto-save after the delay (`files.autoSave` `afterDelay`). It writes the text as it is, where
+    /// every other save formats it first (`editor.formatOnSave`).
+    CodeDelaySaveRequested { version: u32 },
     /// A CodeLens was clicked, or ghost text was accepted (Tab). For ghost text the widget has
     /// already inserted the text and sent its `CodeChanged` first, in the same frame (§38.4).
     DecorationActivated { decoration: u64 },

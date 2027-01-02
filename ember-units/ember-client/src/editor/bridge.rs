@@ -562,6 +562,8 @@ impl WidgetBridge {
                 BridgeAction::None
             }
             SessionUpdate::FormatFailed { uri, error } => BridgeAction::FormatFailed { uri, error },
+            // The window moves the version a closing tab waits at.
+            SessionUpdate::FormattedForSave { .. } => BridgeAction::None,
             // Search and replace results are the search panel's, not a document's (FR-E7).
             SessionUpdate::SearchHits { .. } | SessionUpdate::SearchDone { .. } | SessionUpdate::ReplaceDone { .. } => BridgeAction::None,
             // Language feature answers are the window's lists and boxes, not a document's props (FR-L31.13).
@@ -682,6 +684,12 @@ impl WidgetBridge {
     pub fn on_save_requested(&self, uri: &UriComponents, version: u32) -> Option<(UriComponents, u64, WidgetEvent)> {
         let doc = self.docs.get(&uri.key())?;
         Some((doc.uri.clone(), doc.generation, WidgetEvent::CodeSaveRequested { version: doc.widget_base + version }))
+    }
+
+    /// An auto-save after the delay, which does not format ([`WidgetEvent::CodeDelaySaveRequested`]).
+    pub fn on_delay_save_requested(&self, uri: &UriComponents) -> Option<(UriComponents, u64, WidgetEvent)> {
+        let doc = self.docs.get(&uri.key())?;
+        Some((doc.uri.clone(), doc.generation, WidgetEvent::CodeDelaySaveRequested { version: doc.version }))
     }
 
     pub fn on_decoration_activated(&self, uri: &UriComponents, decoration: u64) -> Option<(UriComponents, u64, WidgetEvent)> {

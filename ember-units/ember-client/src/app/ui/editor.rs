@@ -855,6 +855,13 @@ impl EditorTabs {
         self.index(path).is_some()
     }
 
+    /// The save of `path` writes `version` instead: it formatted the document first.
+    pub fn save_moved(&mut self, path: &str, version: u32) {
+        for (_, waiting) in self.closing.iter_mut().filter(|(p, _)| p == path) {
+            *waiting = Some(version);
+        }
+    }
+
     /// Close several tabs, then activate `anchor` when it is still open.
     pub fn close_many(&mut self, paths: &[String], anchor: Option<&str>) {
         for p in paths {

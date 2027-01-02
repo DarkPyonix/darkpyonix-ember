@@ -1,10 +1,10 @@
 //! FR-L31.6: what the Ember 에디터 window shows about a file and the connection, and auto-save. The pure
 //! parts, no renderer.
 
-use ember_client::app::prefs::{self, Prefs};
+use ember_client::app::prefs;
 use ember_client::app::ui::editor_states::{
     compare_rows, connection_banner, doc_bar, is_deleted, manual_save_gate, reconnect_plan, reopen_plan, should_auto_save, tab_label, tab_label_style,
-    visible_compare_rows, AutoSave, AutoSaveTimer, BarTone, CompareKind, CompareView, DocAction, Reconnect, Reopen, SaveTrigger, TabBuffer, AUTO_SAVE_DELAY_MS,
+    visible_compare_rows, AutoSave, AutoSaveTimer, BarTone, CompareKind, CompareView, DocAction, Reconnect, Reopen, SaveTrigger, TabBuffer, auto_save_label,
     CONFLICT_SAVE_NOTICE,
 };
 use ember_client::editor::ExternalChange;
@@ -120,11 +120,21 @@ fn fr_l31_save_states_a_backup_puts_every_buffer_it_holds_back() {
 #[test]
 fn fr_l31_save_states_auto_save_follows_code_oss_files_auto_save() {
     assert_eq!(AutoSave::default(), AutoSave::Off);
-    assert_eq!(AUTO_SAVE_DELAY_MS, 1000);
     let settings: Vec<_> = AutoSave::ALL.iter().map(|m| m.setting()).collect();
-    assert_eq!(settings, ["off", "afterDelay", "onFocusChange"]);
-    let labels: Vec<_> = AutoSave::ALL.iter().map(|m| m.label()).collect();
-    assert_eq!(labels, ["끄기", "입력을 멈추고 1초 뒤", "다른 탭으로 옮길 때"]);
+    assert_eq!(settings, ["off", "afterDelay", "onFocusChange", "onWindowChange"]);
+    let labels: Vec<_> = AutoSave::ALL.iter().map(|m| auto_save_label(*m)).collect();
+    assert_eq!(labels, ["끄기", "입력을 멈춘 뒤", "다른 탭으로 옮길 때", "다른 창으로 옮길 때"]);
+    // Leaving the window saves in both focus modes, and turning the setting on saves what is unsaved.
+    for (mode, window, change) in [
+        (AutoSave::Off, false, false),
+        (AutoSave::AfterDelay, false, true),
+        (AutoSave::OnFocusChange, true, true),
+        (AutoSave::OnWindowChange, true, true),
+    ] {
+        assert_eq!(should_auto_save(mode, SaveTrigger::WindowChange, true, None), window, "{mode:?}");
+        assert_eq!(should_auto_save(mode, SaveTrigger::ModeChange, true, None), change, "{mode:?}");
+    }
+    assert!(!should_auto_save(AutoSave::OnWindowChange, SaveTrigger::FocusChange, true, None));
 
     use SaveTrigger::{Delay, FocusChange};
     assert!(!should_auto_save(AutoSave::Off, Delay, true, None));
@@ -154,16 +164,44 @@ fn fr_l31_save_states_after_delay_saves_only_after_the_last_edit() {
     assert!(!timer.fire("/w/b.rs", other));
 }
 
+/// The choice older versions kept in the prefs goes into the user's settings.json, once.
 #[test]
-fn fr_l31_save_states_auto_save_is_kept_per_device_and_reads_off_from_older_files() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("prefs.json");
-    std::fs::write(&path, br#"{"format":1}"#).unwrap();
-    assert_eq!(prefs::load(&path).auto_save, AutoSave::Off);
-    let p = Prefs { auto_save: AutoSave::AfterDelay, ..Prefs::default() };
-    prefs::save(&path, &p).unwrap();
-    assert_eq!(prefs::load(&path).auto_save, AutoSave::AfterDelay);
-    assert!(std::fs::read_to_string(&path).unwrap().contains("\"afterDelay\""));
+fn fr_l31_17_the_old_auto_save_choice_moves_into_the_settings_once() {
+    let old = |mode: &str| format!(r#"{{"format":2,"editor_zoom_level":2,"auto_save":"{mode}"}}"#);
+    let run = |prefs_text: &str, settings: Option<&str>| {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, file) = (dir.path().join("prefs.json"), dir.path().join("editor/User/settings.json"));
+        std::fs::write(&path, prefs_text).unwrap();
+        if let Some(text) = settings {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, text).unwrap();
+        }
+        assert_eq!(prefs::load(&path).editor_zoom_level, 2);
+        let left = std::fs::read_to_string(&path).unwrap().contains("auto_save");
+        // A second start changes nothing more.
+        let after = std::fs::read_to_string(&file).ok();
+        prefs::load(&path);
+        assert_eq!(std::fs::read_to_string(&file).ok(), after);
+        (after, left)
+    };
+    let mode = |text: &Option<String>| {
+        let layer = ember_client::editor::settings::parse_layer(text.as_deref().unwrap()).unwrap();
+        layer.values.iter().find(|(k, _)| k == "files.autoSave").map(|(_, v)| v.clone())
+    };
+
+    let (text, left) = run(&old("afterDelay"), None);
+    assert_eq!((mode(&text), left), (Some("afterDelay".into()), false));
+    // The file's other settings and comments stay, and so does a choice it already holds.
+    let (text, left) = run(&old("onFocusChange"), Some("{\n  // mine\n  \"editor.tabSize\": 2\n}\n"));
+    assert_eq!((mode(&text), left), (Some("onFocusChange".into()), false));
+    assert!(text.unwrap().contains("// mine"));
+    let (text, left) = run(&old("afterDelay"), Some(r#"{"files.autoSave":"off"}"#));
+    assert_eq!((mode(&text), left), (Some("off".into()), false));
+    // Off was the default, so there is nothing to move.
+    assert_eq!(run(&old("off"), None), (None, false));
+    // A settings.json that cannot be written to leaves the choice where it is, for the next start.
+    let broken = "{ \"editor.tabSize\": ";
+    assert_eq!(run(&old("afterDelay"), Some(broken)), (Some(broken.to_string()), true));
 }
 
 #[test]

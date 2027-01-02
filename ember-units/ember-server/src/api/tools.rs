@@ -171,6 +171,7 @@ pub fn router_with_integrations(
     Router::new()
         .route("/api/tools", get(catalogue))
         .route("/api/tools/clis", post(register_cli))
+        .route("/api/tools/clis/{id}/web", put(set_cli_web))
         .route("/api/tools/integrations", post(register_integration))
         .route("/api/tools/integrations/{id}/metrics", get(integration_metrics))
         .route("/api/tools/integrations/{id}/activity", get(integration_activity))
@@ -462,10 +463,19 @@ async fn update_access(
     Ok(Json(policy))
 }
 
+fn text(s: &str, max_bytes: usize) -> bool {
+    !s.trim().is_empty() && s.len() <= max_bytes && !s.chars().any(char::is_control)
+}
+
+/// A CLI's web screen (FR-S21 (2)): a port and an absolute page path.
+fn valid_web(web: &CliWeb) -> bool {
+    web.port != 0
+        && web.path.starts_with('/')
+        && text(&web.path, 1024)
+        && !web.path.chars().any(char::is_whitespace)
+}
+
 fn valid_cli(cli: &RegisteredCli) -> bool {
-    fn text(s: &str, max_bytes: usize) -> bool {
-        !s.trim().is_empty() && s.len() <= max_bytes && !s.chars().any(char::is_control)
-    }
     fn identifier(s: &str, punctuation: &[u8]) -> bool {
         s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
             && s.len() <= 128
@@ -487,20 +497,42 @@ fn valid_cli(cli: &RegisteredCli) -> bool {
         // A skill is a directory on the server (FR-S18), so it must name one.
         && (cli.kind_detail == KindDetail::Cli || cli.server_path.is_some())
         && (cli.kind_detail == KindDetail::Cli || cli.recommended_skills.is_empty())
-        // A CLI's web screen (FR-S21 (2)): a port and an absolute page path; a skill serves none.
-        && cli.web.as_ref().is_none_or(|web| {
-            cli.kind_detail == KindDetail::Cli
-                && web.port != 0
-                && web.path.starts_with('/')
-                && text(&web.path, 1024)
-                && !web.path.chars().any(char::is_whitespace)
-        })
+        // A skill serves no page.
+        && cli.web.as_ref().is_none_or(|web| cli.kind_detail == KindDetail::Cli && valid_web(web))
         && cli.recommended_skills.len() <= 64
         && cli.recommended_skills.iter().all(|skill| {
             identifier(&skill.id, b"-_")
                 && text(&skill.name, 128)
                 && recommendation_ids.insert(skill.id.as_str())
         })
+}
+
+/// `PUT /api/tools/clis/{id}/web` (FR-S21.1 (3)): where the CLI serves its page; `null` removes
+/// the address and the CLI's web screen with it.
+async fn set_cli_web(
+    State(tools): State<Tools>,
+    Path(id): Path<String>,
+    Json(web): Json<Option<CliWeb>>,
+) -> Result<StatusCode, ApiError> {
+    if web.as_ref().is_some_and(|web| !valid_web(web)) {
+        return Err(error(StatusCode::BAD_REQUEST, "bad_request", "Invalid web page address"));
+    }
+    let mut conn = tools.store.conn();
+    let tx = conn.transaction().map_err(storage_error)?;
+    let changed = tx
+        .execute(
+            "UPDATE tool_clis SET web_port = ?2, web_path = ?3 WHERE id = ?1 AND kind_detail = 'cli'",
+            params![id, web.as_ref().map(|web| web.port), web.as_ref().map(|web| web.path.as_str())],
+        )
+        .map_err(storage_error)?;
+    if changed == 0 {
+        return Err(error(StatusCode::NOT_FOUND, "not_found", "No such registered CLI"));
+    }
+    if web.is_none() {
+        super::web::remove_cli_screen(&tx, &id).map_err(storage_error)?;
+    }
+    tx.commit().map_err(storage_error)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn register_cli(

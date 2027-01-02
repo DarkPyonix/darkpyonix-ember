@@ -14,6 +14,7 @@
 
 use crate::app::ui::github_card::{CiResult, GithubCard};
 pub use crate::core::api::{
+    CliWeb,
     access_cap, effective_mode, AccessLevel, AccessScope, EffectiveMode, ToolAccess, ToolAccessEdit, ToolEntry, ToolKind,
     IntegrationMetrics, RegisterIntegration, RegisterMcp, ToolMode, ToolsCatalog,
 };
@@ -80,6 +81,19 @@ pub const ADD_LABEL: &str = "CLI 또는 Skill 등록";
 pub const ADD_SUBTITLE: &str = "ember-server";
 pub const FIELD_COMMAND: &str = "명령 이름";
 pub const FIELD_PATH: &str = "서버의 경로";
+/// Where a CLI serves its page (FR-S21.1): the field and the 웹 화면 box of its access sheet.
+pub const FIELD_WEB: &str = "웹 화면 주소 (선택)";
+pub const FIELD_WEB_EXAMPLE: &str = "8888/lab";
+pub const WEB_HEAD: &str = "웹 화면";
+pub const WEB_NOTE: &str = "이 CLI가 서버에서 여는 웹 화면의 포트와 경로입니다. 포트가 열려 있는 동안 Ember 창으로 열 수 있습니다.";
+pub const WEB_BAD: &str = "서버 자신의 http 주소만 쓸 수 있습니다. 예: 8888, 8888/lab, http://localhost:8888/lab";
+pub const WEB_NONE: &str = "정해진 웹 화면 주소가 없습니다";
+pub const WEB_IDLE: &str = "지금은 이 포트가 열려 있지 않습니다. 서버에서 CLI의 웹 화면을 켠 뒤 다시 확인을 누르세요.";
+pub const WEB_CHECK: &str = "다시 확인";
+/// Under the emptied field of a set address, before 저장.
+pub const WEB_REMOVES: &str = "비운 채 저장하면 주소와 함께 이 CLI의 웹 화면 기록도 지워집니다.";
+pub const WEB_SAVE: &str = "저장";
+pub const WEB_SAVE_FAILED: &str = "웹 화면 주소를 저장하지 못했습니다";
 pub const FIELD_SKILL_DIR: &str = "스킬 폴더 (SKILL.md)";
 pub const ADD_CLI_INTRO: &str = "서버의 설치와 로그인으로 실행합니다. 노드 터미널에서 이 이름을 부르면 서버에서 실행하고 입력과 출력을 중계합니다.";
 pub const ADD_SKILL_INTRO: &str = "스킬은 서버에 한 번 등록하고, 허용된 세션의 에이전트에 전달합니다. 노드 터미널로 중계하지 않습니다.";
@@ -331,6 +345,7 @@ pub fn skill_registration(prefill: &SkillPrefill, path: &str) -> Option<crate::c
         command: prefill.id.clone(),
         server_path: Some(path.to_string()),
         kind_detail: "skill",
+        web: None,
     })
 }
 
@@ -354,11 +369,57 @@ pub fn cli_section_hint(rows: &[ToolEntry]) -> String {
     )
 }
 
-/// What the register sheet sends (mockup `tlAddOpen`), or `None` while a field is empty. A CLI
+/// An address that is not a page on the server's own loopback ([`WEB_BAD`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BadWebAddress;
+
+/// The page `text` names (FR-S21.1 (1)): `None` when it is empty. A port, a port and a path, or
+/// an `http` address of this server's loopback.
+pub fn web_address(text: &str) -> Result<Option<CliWeb>, BadWebAddress> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let scheme = text.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://"));
+    let rest = if scheme { &text[7..] } else { text };
+    let end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let (at, path) = rest.split_at(end);
+    let port = match at.rsplit_once(':') {
+        Some((host, port)) if host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" => port,
+        // `http://8888/` names a host, not a port.
+        None if !scheme => at,
+        _ => return Err(BadWebAddress),
+    };
+    if !port.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(BadWebAddress);
+    }
+    let port = port.parse::<u16>().ok().filter(|p| *p != 0).ok_or(BadWebAddress)?;
+    // A fragment stays in the browser and is no part of a request.
+    let path = path.split('#').next().unwrap_or("");
+    let path = if path.starts_with('/') { path.to_string() } else { format!("/{path}") };
+    if path.len() > 1024 || path.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(BadWebAddress);
+    }
+    Ok(Some(CliWeb { port, path, screen: None }))
+}
+
+/// Whether saving `text` removes the address `set` and the CLI's web screen ([`WEB_REMOVES`]).
+pub fn removes_web(set: Option<&CliWeb>, text: &str) -> bool {
+    set.is_some() && web_address(text) == Ok(None)
+}
+
+/// The field's text for a set address.
+pub fn web_address_text(web: &CliWeb) -> String {
+    format!("{}{}", web.port, web.path)
+}
+
+/// What the register sheet sends (mockup `tlAddOpen`), or `None` while a field is empty or `web`
+/// is no address of the server's ([`web_address`]). A CLI
 /// is its command name and optional server path; a skill is its folder, named by the folder's
 /// last part. The id is that name in lowercase with other characters as `-`; a skill's has
 /// `-skill` after it so a CLI and a skill of one name stay apart.
-pub fn registration(skill: bool, command: &str, path: &str) -> Option<crate::core::api::RegisterCli> {
+pub fn registration(skill: bool, command: &str, path: &str, web: &str) -> Option<crate::core::api::RegisterCli> {
+    let web = if skill { None } else { web_address(web).ok()? };
     let (command, path) = (command.trim(), path.trim());
     let name = if skill {
         path.trim_end_matches('/').rsplit('/').next().unwrap_or("").to_string()
@@ -382,6 +443,7 @@ pub fn registration(skill: bool, command: &str, path: &str) -> Option<crate::cor
         name,
         server_path: (!path.is_empty()).then(|| path.to_string()),
         kind_detail: if skill { "skill" } else { "cli" },
+        web,
     })
 }
 
@@ -1355,14 +1417,65 @@ mod tests {
 
     #[test]
     fn fr_s18_registration_maps_the_sheet_fields_to_the_request() {
-        let cli = registration(false, " gh ", "/opt/homebrew/bin/gh").unwrap();
+        let cli = registration(false, " gh ", "/opt/homebrew/bin/gh", "").unwrap();
         assert_eq!((cli.id.as_str(), cli.command.as_str(), cli.kind_detail), ("gh", "gh", "cli"));
         assert_eq!(cli.server_path.as_deref(), Some("/opt/homebrew/bin/gh"));
-        assert_eq!(registration(false, "gh", "").unwrap().server_path, None);
-        let skill = registration(true, "", "~/.ember/skills/pr-review/").unwrap();
+        assert_eq!(registration(false, "gh", "", "").unwrap().server_path, None);
+        let skill = registration(true, "", "~/.ember/skills/pr-review/", "").unwrap();
         assert_eq!((skill.id.as_str(), skill.name.as_str(), skill.kind_detail), ("pr-review-skill", "pr-review", "skill"));
-        assert!(registration(false, "  ", "/x").is_none());
-        assert!(registration(true, "", "").is_none());
+        assert!(registration(false, "  ", "/x", "").is_none());
+        assert!(registration(true, "", "", "").is_none());
+    }
+
+    #[test]
+    fn fr_s21_1_an_address_of_the_servers_own_page_is_taken() {
+        let web = |port, path: &str| Ok(Some(CliWeb { port, path: path.into(), screen: None }));
+        assert_eq!(web_address("  "), Ok(None));
+        for (text, want) in [
+            ("8888", web(8888, "/")),
+            (" 8888/lab ", web(8888, "/lab")),
+            ("8888/lab?token=a:b", web(8888, "/lab?token=a:b")),
+            ("8888/go?to=http://localhost/x", web(8888, "/go?to=http://localhost/x")),
+            ("8888?x=1", web(8888, "/?x=1")),
+            ("localhost:8888/lab#top", web(8888, "/lab")),
+            ("http://127.0.0.1:8501", web(8501, "/")),
+            ("HTTP://LocalHost:8888/lab/", web(8888, "/lab/")),
+        ] {
+            assert_eq!(web_address(text), want, "{text}");
+        }
+        assert_eq!(web_address_text(&CliWeb { port: 8888, path: "/lab".into(), screen: None }), "8888/lab");
+    }
+
+    #[test]
+    fn fr_s21_1_any_other_address_is_refused() {
+        for text in [
+            "0", "65536", "+80", "lab", "/lab", "8888 /lab", "8888/a b", "https://localhost:8888", "http://localhost", "http://8888/lab",
+            "http://10.0.0.5:8888", "example.com:80", "localhost.example.com:80", "http://a@localhost:80", "localhost:", "ftp://localhost:21",
+        ] {
+            assert_eq!(web_address(text), Err(BadWebAddress), "{text}");
+        }
+        let long = format!("8888/{}", "a".repeat(1024));
+        assert_eq!(web_address(&long), Err(BadWebAddress));
+    }
+
+    #[test]
+    fn fr_s21_1_saving_an_emptied_field_is_told_to_remove_the_screen() {
+        let set = CliWeb { port: 8888, path: "/lab".into(), screen: Some("cli-jupyter".into()) };
+        assert!(removes_web(Some(&set), " "));
+        for text in ["8888/lab", "9000", "https://x"] {
+            assert!(!removes_web(Some(&set), text), "{text}");
+        }
+        assert!(!removes_web(None, ""), "nothing is set, so nothing is removed");
+    }
+
+    #[test]
+    fn fr_s21_1_a_cli_registers_with_its_page_and_a_skill_without() {
+        let cli = registration(false, "jupyter", "", "8888/lab").unwrap();
+        assert_eq!(cli.web, Some(CliWeb { port: 8888, path: "/lab".into(), screen: None }));
+        assert_eq!(registration(false, "gh", "", " ").unwrap().web, None);
+        assert!(registration(false, "jupyter", "", "https://example.com").is_none(), "a refused address sends nothing");
+        // Text typed before the switch to Skill is not sent.
+        assert_eq!(registration(true, "", "/srv/skills/pdf", "nonsense").unwrap().web, None);
     }
 
     #[test]
@@ -1881,7 +1994,7 @@ mod tests {
     #[test]
     fn nfr_l4_tools_text_has_no_em_dash_and_no_plain_da_endings() {
         let mut all: Vec<&str> = vec![
-            TITLE, SUBTITLE, RULE_NOTE, SHEET_RULE, SERVER_NOTE, RELAY_NOTE, SKILL_INTRO, ADD_LABEL, ADD_CLI_INTRO, ADD_SKILL_INTRO, REC_SKILLS_HEAD, REC_SKILLS_NOTE, REC_REGISTER, PREFILL_INTRO, REGISTER_FAILED, ACCESS, DEFAULT_ROW, DEFAULT_HINT, PROJECTS_HEAD,
+            TITLE, SUBTITLE, RULE_NOTE, SHEET_RULE, SERVER_NOTE, RELAY_NOTE, SKILL_INTRO, ADD_LABEL, ADD_CLI_INTRO, ADD_SKILL_INTRO, REC_SKILLS_HEAD, REC_SKILLS_NOTE, REC_REGISTER, PREFILL_INTRO, REGISTER_FAILED, FIELD_WEB, WEB_HEAD, WEB_NOTE, WEB_BAD, WEB_NONE, WEB_IDLE, WEB_CHECK, WEB_REMOVES, WEB_SAVE, WEB_SAVE_FAILED, ACCESS, DEFAULT_ROW, DEFAULT_HINT, PROJECTS_HEAD,
             AGENTS_HEAD, AGENTS_HINT, SESSIONS_HEAD, SESSIONS_HINT, READ_ONLY_NOTE, EMPTY_SECTION, NO_SESSIONS, LOADING,
             LOAD_FAILED, SAVE_FAILED, SCOPE_TITLE, PROJECT_SCOPE_HINT, PROJECT_SCOPE_INTRO, SESSION_SCOPE_INTRO,
             SESSION_FOLLOWS, OPEN_IN_TOOLS, SESSION_OPEN, SESSION_TOOLS_BUTTON, ADD_TOOL, RULES, RUNS_ON_SERVER, REC_REGISTERED, REC_NOT_REGISTERED, REC_NONE,

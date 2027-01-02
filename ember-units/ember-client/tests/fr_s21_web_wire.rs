@@ -12,7 +12,7 @@ use axum::routing::any;
 use axum::{Json, Router};
 use serde_json::json;
 
-use ember_client::core::api::{Api, CliWeb, ToolsCatalog, WebRequest, WebScreen, WebSnapshotError, WebSource};
+use ember_client::core::api::{Api, CliWeb, RegisterCli, ToolsCatalog, WebRequest, WebScreen, WebSnapshotError, WebSource};
 use ember_client::core::transcript::{Transcript, TranscriptItem};
 use ember_client::core::wire::{AgentEvent, StoredEvent};
 
@@ -159,6 +159,8 @@ async fn record(State(log): State<Log>, method: Method, uri: Uri, headers: Heade
             (StatusCode::NOT_FOUND, [(header::CONTENT_TYPE, "text/html")], Bytes::from_static(b"<h1>404</h1>")).into_response()
         }
         (Method::GET, "/api/web/w1/away") => (StatusCode::FOUND, [(header::LOCATION, "/api/web")]).into_response(),
+        (Method::PUT, "/api/tools/clis/jupyter/web") => StatusCode::NO_CONTENT.into_response(),
+        (Method::POST, "/api/tools/clis") => (StatusCode::CREATED, Json(json!({}))).into_response(),
         _ => StatusCode::IM_A_TEAPOT.into_response(),
     }
 }
@@ -169,6 +171,7 @@ async fn mock() -> (Api, Log) {
         .route("/api/web", any(record))
         .route("/api/web/{*rest}", any(record))
         .route("/api/web-snapshots/{id}", any(record))
+        .route("/api/tools/{*rest}", any(record))
         .with_state(log.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -195,6 +198,33 @@ async fn fr_s21_web_screens_lists_and_gets_one() {
 
     let err = api.web_screen("gone").await.unwrap_err();
     assert_eq!(err.status(), Some(404));
+}
+
+/// SPEC FR-S21.1: the page's address goes with the registration, and is set and removed later.
+#[tokio::test]
+async fn fr_s21_1_a_clis_page_is_registered_set_and_removed() {
+    let (api, log) = mock().await;
+    let web = CliWeb { port: 8888, path: "/lab".into(), screen: None };
+    let sent = |log: &Log| {
+        let seen = last(log);
+        (seen.method, seen.uri, serde_json::from_str::<serde_json::Value>(&seen.body).unwrap())
+    };
+    let cli = RegisterCli {
+        id: "jupyter".into(),
+        name: "jupyter".into(),
+        command: "jupyter".into(),
+        server_path: None,
+        kind_detail: "cli",
+        web: Some(web.clone()),
+    };
+    api.register_cli(&cli).await.unwrap();
+    let body = json!({"id": "jupyter", "name": "jupyter", "command": "jupyter", "kind_detail": "cli", "web": {"port": 8888, "path": "/lab"}});
+    assert_eq!(sent(&log), (Method::POST, "/api/tools/clis".into(), body));
+
+    api.set_cli_web("jupyter", Some(&web)).await.unwrap();
+    assert_eq!(sent(&log), (Method::PUT, "/api/tools/clis/jupyter/web".into(), json!({"port": 8888, "path": "/lab"})));
+    api.set_cli_web("jupyter", None).await.unwrap();
+    assert_eq!(sent(&log), (Method::PUT, "/api/tools/clis/jupyter/web".into(), serde_json::Value::Null));
 }
 
 #[tokio::test]

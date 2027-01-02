@@ -391,6 +391,54 @@ async fn fr_s20_a_cli_with_web_lists_its_screen_only_while_its_port_listens() {
     .await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fr_s21_1_the_owner_sets_and_removes_a_clis_page() {
+    within(async {
+        let w = world().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, Router::new().fallback(echo)).await.unwrap() });
+        for body in [
+            json!({ "id": "dash", "name": "Dash", "command": "dash" }),
+            json!({ "id": "pdf-skill", "name": "pdf", "command": "pdf", "kind_detail": "skill", "server_path": "/srv/skills/pdf" }),
+        ] {
+            assert_eq!(w.owner("POST", "/api/tools/clis", Some(body)).await.status, StatusCode::CREATED);
+        }
+        let row = async || {
+            let listed = w.owner("GET", "/api/tools", None).await.json();
+            listed["clis"].as_array().unwrap().iter().find(|c| c["id"] == "dash").unwrap().clone()
+        };
+        assert!(row().await.get("web").is_none());
+
+        // An address registering refuses is refused here too, and nothing changes.
+        for bad in [json!({ "port": 0, "path": "/" }), json!({ "port": port, "path": "ui" }), json!({ "port": port, "path": "/a b" })] {
+            let a = w.owner("PUT", "/api/tools/clis/dash/web", Some(bad)).await;
+            assert_eq!((a.status, a.json()["code"].clone()), (StatusCode::BAD_REQUEST, json!("bad_request")));
+        }
+        assert!(row().await.get("web").is_none());
+
+        let web = json!({ "port": port, "path": "/ui" });
+        // A skill serves no page, and an unknown id is no CLI.
+        for id in ["pdf-skill", "nope"] {
+            let a = w.owner("PUT", &format!("/api/tools/clis/{id}/web"), Some(web.clone())).await;
+            assert_eq!((a.status, a.json()["code"].clone()), (StatusCode::NOT_FOUND, json!("not_found")), "{id}");
+        }
+
+        let a = w.owner("PUT", "/api/tools/clis/dash/web", Some(web)).await;
+        assert_eq!(a.status, StatusCode::NO_CONTENT, "{}", a.text());
+        assert_eq!(row().await["web"], json!({ "port": port, "path": "/ui", "screen": "cli-dash" }));
+        assert_eq!(w.owner("GET", "/api/web/cli-dash/", None).await.json()["target"], "/ui");
+
+        // Removing the address removes the screen, though the port still listens.
+        let a = w.owner("PUT", "/api/tools/clis/dash/web", Some(Value::Null)).await;
+        assert_eq!(a.status, StatusCode::NO_CONTENT, "{}", a.text());
+        assert!(row().await.get("web").is_none());
+        assert_eq!(w.owner("GET", "/api/web/cli-dash", None).await.status, StatusCode::NOT_FOUND);
+        assert!(w.screens().await.is_empty());
+    })
+    .await;
+}
+
 // ---- (3) serving ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

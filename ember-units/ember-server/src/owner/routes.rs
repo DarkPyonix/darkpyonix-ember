@@ -281,6 +281,7 @@ pub const ROUTES: &[(&str, &str, RouteClass)] = &[
     ("GET", "/api/test-hooks/transport", Token),
     ("GET", "/api/tools", Token),
     ("POST", "/api/tools/clis", Owner),
+    ("PUT", "/api/tools/clis/{id}/web", Owner),
     ("POST", "/api/tools/integrations", Owner),
     ("GET", "/api/tools/integrations/{id}/activity", Token),
     ("GET", "/api/tools/integrations/{id}/metrics", Token),

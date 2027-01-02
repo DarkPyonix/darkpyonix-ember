@@ -177,7 +177,7 @@
     <p>
       The client talks to <code>ember-server</code> over HTTP. <code>ember-server</code> reaches
       each computer either over HTTP or over a peer-to-peer transport built on letify-link (Noise
-      sessions over TCP, with hole punching and the main server as the relay fallback). The darkpyonix.dev hub lets a computer join your GitHub
+      sessions over TCP, with hole punching and the main server as the relay fallback). The darkpyonix.dev hub is not open yet; once it is, a computer joins your GitHub
       account with a one-time code, so you do not type addresses or open ports.
       <a href="computers.html">Computers and the hub</a> shows each way.
     </p>
@@ -194,7 +194,7 @@
           <tr><td>Computers and switching</td><td><span class="pill partial">Partial</span></td><td>Verified for Codex and Claude Code's Bash tool with a node registered as a second computer on the same Mac. A switch between two physically separate computers is not verified yet (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/6">#6</a>).</td></tr>
           <tr><td>Project mount (Claude Code's file tools on another computer)</td><td><span class="pill partial">Partial</span></td><td>Written; not yet run on a real Mac mini or Raspberry Pi (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/6">#6</a>).</td></tr>
           <tr><td>Peer-to-peer transport</td><td><span class="pill partial">Partial</span></td><td>Wired into server, node and client crate, and tested on an in-memory network. The measurement across real networks is pending (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/10">#10</a>).</td></tr>
-          <tr><td>darkpyonix.dev hub</td><td><span class="pill partial">Partial</span></td><td>Tested against a fake hub, not against the live one. The hub's address moves to its own subdomain, still being decided (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/62">#62</a>).</td></tr>
+          <tr><td>darkpyonix.dev hub</td><td><span class="pill partial">Partial</span></td><td>Not open yet. Ember's side is tested against a fake hub; linking to darkpyonix.dev fails until the hub is deployed.</td></tr>
           <tr><td>Native client</td><td><span class="pill partial">Partial</span></td><td>Runs against <code>ember-server</code> over HTTP. Checked on macOS; Windows, Linux and Android need more checks, and there is no iOS client (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/9">#9</a>).</td></tr>
           <tr><td>Open IDE</td><td><span class="pill partial">Partial</span></td><td>VS Code and JetBrains Gateway open from a conversation; Ember's own IDE window waits for the editor core (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/32">#32</a>). See <a href="ide.html">Opening an IDE</a>.</td></tr>
           <tr><td>Persistent terminals</td><td><span class="pill partial">Partial</span></td><td>See <a href="terminals.html">Persistent terminals</a> (<a href="https://github.com/DarkPyonix/darkpyonix-ember/issues/26">#26</a>).</td></tr>

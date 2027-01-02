@@ -71,7 +71,7 @@ impl HubPairError {
             HubPairError::NotAServer(_) => NOT_A_SERVER,
             HubPairError::NoRelay(_) => NO_RELAY,
             HubPairError::Link(LinkError::Denied) => DENIED,
-            HubPairError::Link(LinkError::Expired(_)) => EXPIRED,
+            HubPairError::Link(LinkError::Expired) => EXPIRED,
             HubPairError::Link(LinkError::AlreadyRegistered(_) | LinkError::ClaimedElsewhere) => ALREADY,
             HubPairError::Link(LinkError::Hub(e)) | HubPairError::Hub(e) if e.is_revocation() => REMOVED,
             HubPairError::Link(LinkError::Hub(_)) | HubPairError::Hub(_) => HUB_UNREACHABLE,

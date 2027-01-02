@@ -54,3 +54,4 @@ pub mod key_problem;
 pub mod port_taken;
 pub mod self_update;
 pub mod owner_claim;
+pub mod proxy_down;

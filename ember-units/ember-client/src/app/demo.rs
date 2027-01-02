@@ -1064,6 +1064,7 @@ fn ask(approval_id: &str, command: &str, description: &str) -> AgentEvent {
         approval_id: approval_id.into(),
         tool: "Bash".into(),
         input: json!({ "command": command, "description": description }),
+        no_allow_once: false,
     }
 }
 

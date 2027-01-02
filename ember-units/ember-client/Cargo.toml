@@ -1,6 +1,6 @@
 [package]
 name = "ember-client"
-version = "0.5.0"
+version = "0.6.0"
 # dioxus-compose is edition 2024 / Rust 1.88 (94ade333); this crate needs 1.89 for std File::lock (the window record lock, FR-P8).
 edition = "2024"
 rust-version = "1.89"
@@ -149,16 +149,14 @@ getrandom = "0.3"
 # does not depend on where this checkout sits relative to the toolkit checkout (a worktree is
 # three levels deeper than the main checkout). To build against a local checkout, see README.md
 # ("Local dioxus-compose"). The crate's build script fetches the renderer for its version; set
-# DIOXUS_COMPOSE_RENDERER_DIR to use a renderer you built yourself.
+# COMPOSE_RUST_RENDERER_DIR to use a renderer you built yourself.
 # Both are git revs, not crates.io versions: compose-rust 0.0.12 and dioxus-compose 0.0.1 are
 # published, but neither release contains the revs below (schema turn 3 came after them), and
 # dioxus-compose takes compose-rust by git, so this crate does too and the lock has one copy.
-# dioxus-compose bc73309b (the row under a resting pointer is the hovered one after a scroll,
-# dioxus-compose#391); the compose-rust rev is the one that dioxus-compose rev pins (4beeed85: a
-# picture, a long word or a deep SVG never ends the app, compose-rust#1333), so the lock has one
-# compose-rust.
-compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "38db6d9dd668b6d0577dacb845faeee88bb3cfcb", default-features = false, optional = true }
-dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "c52c71ae61b39c3c72fc4a0d0a9d4f9a90f62c07", optional = true }
+# dioxus-compose 90897210 is the merge of dioxus-compose#401; the compose-rust rev is the one that
+# it pins (7e0feb89, compose-rust#1405), so the lock has one compose-rust.
+compose-rust = { git = "https://github.com/DarkPyonix/compose-rust", rev = "7e0feb894c070ff734577af76ed1ac8e1f5e9d8f", default-features = false, optional = true }
+dioxus-compose = { git = "https://github.com/DarkPyonix/dioxus-compose", rev = "908972104116d922bbe00b15401eaf0b7da5e3c9", optional = true }
 
 # The network driver, one crate (INTENT D58). Its transport, so the app can join a server as a
 # device (SPEC FR-N9, #856): its device key, the bind, and the dialer `Api::over_transport`

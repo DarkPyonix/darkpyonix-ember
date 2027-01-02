@@ -8,7 +8,7 @@ use base64::Engine;
 use ember_server::devices::Devices;
 use ember_server::store::Store;
 use ember_server::transfers::{self, TransferManager};
-use ember_network::transport::SecretKey;
+use ember_network::transport::{PeerId, SecretKey};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -34,6 +34,21 @@ async fn call_json(
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();
     let val = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     (status, val)
+}
+
+/// An offer from `peer`, as the transport delivers it: the peer is the connection's.
+async fn offer_from(app: &axum::Router, peer: PeerId, body: Value) -> (StatusCode, Value) {
+    let mut req = Request::builder()
+        .method("POST")
+        .uri("/api/transfers/offers")
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(&body).unwrap()))
+        .unwrap();
+    req.extensions_mut().insert(axum::extract::ConnectInfo(peer));
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
 }
 
 fn hex_sha256(data: &[u8]) -> String {
@@ -62,16 +77,10 @@ async fn fr_f3_f5_f8_f9_offer_accept_chunk_resume_collision_and_mode_0644() {
     // 1. Offer a file with path traversal and executable name (`../.run.sh`).
     let payload = b"#!/bin/sh\necho hello\n";
     let sha = hex_sha256(payload);
-    let (st, created) = call_json(
-        &app,
-        "POST",
-        "/api/transfers/offers",
-        Some(json!({
+    let (st, created) = offer_from(&app, peer, json!({
             "from": "BREW iPhone",
-            "peer_id": peer.to_string(),
             "files": [{ "name": "../.run.sh", "size": payload.len(), "sha256": sha }]
-        })),
-    )
+        }))
     .await;
     assert_eq!(st, StatusCode::CREATED);
     assert_eq!(created["status"], "offered");
@@ -168,16 +177,10 @@ async fn fr_f3_f5_f8_f9_offer_accept_chunk_resume_collision_and_mode_0644() {
     }
 
     // 5. Receiving the same filename a second time never overwrites: saves as `run (1).sh` (FR-F8).
-    let (_, created2) = call_json(
-        &app,
-        "POST",
-        "/api/transfers/offers",
-        Some(json!({
+    let (_, created2) = offer_from(&app, peer, json!({
             "from": "BREW iPhone",
-            "peer_id": peer.to_string(),
             "files": [{ "name": "run.sh", "size": 4 }]
-        })),
-    )
+        }))
     .await;
     let id2 = created2["id"].as_str().unwrap();
     call_json(&app, "POST", &format!("/api/transfers/offers/{id2}/accept"), None).await;
@@ -225,49 +228,31 @@ async fn fr_f4_f9_f10_limits_unregistered_peer_receive_off_and_cancel_cleanup() 
     let (_, snap) = call_json(&app, "GET", "/api/transfers", None).await;
     assert_eq!(snap["settings"]["max_bytes"], 4u64 * 1024 * 1024 * 1024);
 
-    let (st, err) = call_json(
-        &app,
-        "POST",
-        "/api/transfers/offers",
-        Some(json!({
+    let (st, err) = offer_from(&app, registered_peer, json!({
             "from": "MacBook",
-            "peer_id": registered_peer.to_string(),
             "files": [
                 { "name": "part1.bin", "size": 3u64 * 1024 * 1024 * 1024 },
                 { "name": "part2.bin", "size": 2u64 * 1024 * 1024 * 1024 }
             ]
-        })),
-    )
+        }))
     .await;
     assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE);
     assert!(err["error"].as_str().unwrap().contains("TooLarge"));
 
     // 2. Unregistered peer is refused with 403 Forbidden (FR-F9, FR-F10).
-    let (st, err) = call_json(
-        &app,
-        "POST",
-        "/api/transfers/offers",
-        Some(json!({
+    let (st, err) = offer_from(&app, stranger_peer, json!({
             "from": "Stranger",
-            "peer_id": stranger_peer.to_string(),
             "files": [{ "name": "a.txt", "size": 5 }]
-        })),
-    )
+        }))
     .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
     assert!(err["error"].as_str().unwrap().contains("NotRegistered"));
 
     // 3. Cancel removes partial files and records Cancelled in history (FR-F4).
-    let (_, created) = call_json(
-        &app,
-        "POST",
-        "/api/transfers/offers",
-        Some(json!({
+    let (_, created) = offer_from(&app, registered_peer, json!({
             "from": "MacBook",
-            "peer_id": registered_peer.to_string(),
             "files": [{ "name": "big.bin", "size": 100 }]
-        })),
-    )
+        }))
     .await;
     let id = created["id"].as_str().unwrap();
     call_json(&app, "POST", &format!("/api/transfers/offers/{id}/accept"), None).await;
@@ -297,16 +282,10 @@ async fn fr_f4_f9_f10_limits_unregistered_peer_receive_off_and_cancel_cleanup() 
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let (st, err) = call_json(
-        &app,
-        "POST",
-        "/api/transfers/offers",
-        Some(json!({
+    let (st, err) = offer_from(&app, registered_peer, json!({
             "from": "MacBook",
-            "peer_id": registered_peer.to_string(),
             "files": [{ "name": "a.txt", "size": 5 }]
-        })),
-    )
+        }))
     .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
     assert!(err["error"].as_str().unwrap().contains("ReceiveOff"));
@@ -329,24 +308,31 @@ async fn fr_f9_auto_accept_skips_only_the_question() {
     });
     let (st, _) = call_json(&app, "PUT", "/api/transfers/settings", Some(settings)).await;
     assert_eq!(st, StatusCode::OK);
-    let offer = |peer: String, name: &str, size: u64| {
-        Some(json!({ "from": "Device", "peer_id": peer, "files": [{ "name": name, "size": size }] }))
-    };
+    let offer = |name: &str, size: u64| json!({ "from": "Device", "files": [{ "name": name, "size": size }] });
 
     // The chosen device is accepted at once, under a cleaned name.
-    let (st, v) = call_json(&app, "POST", "/api/transfers/offers", offer(chosen.to_string(), "../x.txt", 5)).await;
+    let (st, v) = offer_from(&app, chosen, offer("../x.txt", 5)).await;
     assert_eq!((st, v["status"].as_str()), (StatusCode::CREATED, Some("accepted")), "{v}");
     let (_, snap) = call_json(&app, "GET", "/api/transfers", None).await;
     assert_eq!(snap["pending_offers"].as_array().unwrap().len(), 0);
     assert!(!snap["transfers"].to_string().contains(".."), "{snap}");
 
     // The size limit holds for it, and so does the registration check for a chosen stranger.
-    let (st, _) = call_json(&app, "POST", "/api/transfers/offers", offer(chosen.to_string(), "big", 101)).await;
+    let (st, _) = offer_from(&app, chosen, offer("big", 101)).await;
     assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE);
-    let (st, _) = call_json(&app, "POST", "/api/transfers/offers", offer(stranger.to_string(), "a", 5)).await;
+    let (st, _) = offer_from(&app, stranger, offer("a", 5)).await;
     assert_eq!(st, StatusCode::FORBIDDEN);
 
+    // Naming the chosen device in the body changes nothing: the sender is the connection's.
+    let mut posing = offer("posing.txt", 5);
+    posing["peer_id"] = json!(chosen.to_string());
+    let (st, v) = offer_from(&app, other, posing.clone()).await;
+    assert_eq!((st, v["status"].as_str()), (StatusCode::CREATED, Some("offered")), "{v}");
+    assert_eq!(v["offer"]["peer_id"], other.to_string(), "{v}");
+    let (st, v) = call_json(&app, "POST", "/api/transfers/offers", Some(posing)).await;
+    assert_eq!((st, v["status"].as_str()), (StatusCode::CREATED, Some("offered")), "the local listener has no peer: {v}");
+
     // A registered device that was not chosen waits for an answer.
-    let (st, v) = call_json(&app, "POST", "/api/transfers/offers", offer(other.to_string(), "b", 5)).await;
+    let (st, v) = offer_from(&app, other, offer("b", 5)).await;
     assert_eq!((st, v["status"].as_str()), (StatusCode::CREATED, Some("offered")), "{v}");
 }

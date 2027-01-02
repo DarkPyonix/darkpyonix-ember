@@ -1288,6 +1288,7 @@ mod tests {
                     tool: "Bash".into(),
                     input: serde_json::json!({}),
                     needs_person: false,
+                    no_allow_once: false,
                 },
             )
             .unwrap();
@@ -1404,6 +1405,7 @@ mod tests {
                         tool: "Bash".into(),
                         input: serde_json::json!({}),
                         needs_person: false,
+                        no_allow_once: false,
                     })
                     .unwrap()
                 } else {
@@ -1442,6 +1444,7 @@ mod tests {
             tool: "Bash".into(),
             input: serde_json::json!({}),
             needs_person: false,
+            no_allow_once: false,
         };
         store.append(&id, &q_current).unwrap();
         let (_, st) = store.append(&id, &a_current).unwrap();
@@ -1591,6 +1594,7 @@ mod tests {
                 tool: "Bash".into(),
                 input: serde_json::json!({}),
                 needs_person: false,
+                no_allow_once: false,
             }]
         );
 

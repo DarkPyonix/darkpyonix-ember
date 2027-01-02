@@ -2636,6 +2636,122 @@ mod tests {
         }
     }
 
+    /// The scroll requests in `batch` for the scroller `row`: each target sent, and whether the
+    /// last one is animated.
+    fn scroll_requests(batch: &[Mutation<'_>], row: u32) -> (Vec<f32>, Option<bool>) {
+        use compose_rust::schema::PropertyKind;
+        let mut targets = Vec::new();
+        let mut animated = None;
+        for m in batch {
+            match m {
+                Mutation::SetProp { node_id, property: PropertyKind::Value, value: PropertyValue::Float(v) } if *node_id == row => targets.push(*v),
+                Mutation::SetProp { node_id, property: PropertyKind::Determinate, value: PropertyValue::Bool(v) } if *node_id == row => animated = Some(*v),
+                _ => {}
+            }
+        }
+        (targets, animated)
+    }
+
+    /// The node and handler of the scroller in `batch` whose place the renderer reports.
+    fn scroller(batch: &[Mutation<'_>]) -> (u32, u64) {
+        use compose_rust::schema::PropertyKind;
+        batch
+            .iter()
+            .find_map(|m| match m {
+                Mutation::SetProp { node_id, property: PropertyKind::OnScrollChanged, value: PropertyValue::Integer(h) } => Some((*node_id, *h as u64)),
+                _ => None,
+            })
+            .expect("a scroller with a scroll state")
+    }
+
+    /// The renderer's report: a scroller 300 wide at `x`, with 500 left to scroll at 0.
+    fn scrolled_to(row: (u32, u64), x: f64) -> HostEvent<'static> {
+        HostEvent::new(
+            row.0,
+            row.1,
+            compose_rust::EventPayload::ScrollChanged {
+                item: 0,
+                settled: true,
+                can_scroll_backward: x > 0.0,
+                can_scroll_forward: x < 500.0,
+                x_px: x,
+                y_px: 0.0,
+                max_x_px: 500.0,
+                max_y_px: 0.0,
+                viewport_width_px: 300.0,
+                viewport_height_px: 64.0,
+            },
+        )
+    }
+
+    /// FR-L34.6: a press of a strip arrow asks for an animated scroll; the layout's own report of
+    /// where the strip is asks for none.
+    #[test]
+    fn fr_l34_6_the_strip_arrows_glide() {
+        use compose_rust::schema::PropertyKind;
+        let _guard = crate::app::services::test_guard();
+        let mut host = Host::new(|| {
+            Box::new(Recomposer::new(|| {
+                let st = remember(|| Ui::new(&[], &[]));
+                ComputerStrip(&[ComputerChip { id: "a".into(), name: "a".into(), ..Default::default() }], &st);
+            }))
+        });
+        let row = scroller(&decode_batch(host.rebuild().expect("rebuild")).expect("decode"));
+        // The strip overflows, so its arrows appear. It is in the middle, so both are enabled.
+        let (bytes, _) = host.dispatch(scrolled_to(row, 250.0)).expect("report");
+        let batch = decode_batch(bytes).expect("decode");
+        assert_eq!(scroll_requests(&batch, row.0), (vec![], None), "a report moves nothing");
+        let arrow = |name: &str| -> (u32, u64) {
+            let node = batch
+                .iter()
+                .find_map(|m| match m {
+                    Mutation::SetProp { node_id, value: PropertyValue::String(s), .. } if *s == name => Some(*node_id),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no arrow named {name}"));
+            batch
+                .iter()
+                .find_map(|m| match m {
+                    Mutation::SetProp { node_id, property: PropertyKind::OnClick, value: PropertyValue::Integer(h) } if *node_id == node => Some((node, *h as u64)),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{name} takes no press"))
+        };
+        let (right, left) = (arrow(super::super::a11y::SCROLL_RIGHT), arrow(super::super::a11y::SCROLL_LEFT));
+        // One step is 80 % of the 300 wide strip.
+        let (bytes, _) = host.dispatch(HostEvent::new(right.0, right.1, compose_rust::EventPayload::Clicked)).expect("press");
+        assert_eq!(scroll_requests(&decode_batch(bytes).expect("decode"), row.0), (vec![490.0], Some(true)));
+        let (bytes, _) = host.dispatch(HostEvent::new(left.0, left.1, compose_rust::EventPayload::Clicked)).expect("press");
+        let (targets, animated) = scroll_requests(&decode_batch(bytes).expect("decode"), row.0);
+        assert_eq!(targets, [10.0]);
+        assert_ne!(animated, Some(false), "it stays animated");
+    }
+
+    /// FR-L34.6: a place the screen sets once it is laid out is reached at once.
+    #[test]
+    fn fr_l34_6_a_position_the_layout_sets_lands_at_once() {
+        let _guard = crate::app::services::test_guard();
+        let mut host = Host::new(|| {
+            Box::new(Recomposer::new(|| {
+                let scroll = cu::remember_scroll_state();
+                { use ::compose_rust::ui::ScrollRow; ScrollRow!(scroll_state = &scroll, {
+                    Label("a", Fs::Sm, Weight::Regular, None, None);
+                }) };
+                ScrollToEnd(scroll.clone());
+            }))
+        });
+        let row = scroller(&decode_batch(host.rebuild().expect("rebuild")).expect("decode"));
+        let (bytes, _) = host.dispatch(scrolled_to(row, 0.0)).expect("report");
+        let mut sent = scroll_requests(&decode_batch(bytes).expect("decode"), row.0);
+        for frame in 1..=2_u64 {
+            let bytes = host.render_frame(frame * 16_000_000).expect("render");
+            let (targets, animated) = scroll_requests(&decode_batch(bytes).expect("decode"), row.0);
+            sent.0.extend(targets);
+            sent.1 = animated.or(sent.1);
+        }
+        assert_eq!(sent, (vec![500.0], Some(false)));
+    }
+
     #[test]
     fn fr_l26_the_add_computer_chip_has_a_dashed_border() {
         // #671: `.cchip.add{border-style:dashed}`, a 1 px `line` border in 3 px dashes.

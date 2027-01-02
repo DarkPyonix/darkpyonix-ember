@@ -27,6 +27,11 @@ icon = ["assets/brand/app-icon.png", "assets/brand/app-icon.ico"]
 short_description = "Ember, a multi-provider LLM development environment."
 long_description = "Ember is a multi-provider, LLM-based development environment and remote IDE client."
 
+# What ember-web-window opens while it runs, which no file of it names (SPEC NFR-R3). An .rpm needs
+# no such line: rpmbuild reads the same libraries from ember-ide-webview, which is linked with them.
+[bundle.deb]
+depends = ["libwebkit2gtk-4.1-0", "libgtk-3-0"]
+
 [macos]
 bundle_name = "Ember"
 

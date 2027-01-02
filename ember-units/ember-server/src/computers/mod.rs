@@ -147,6 +147,15 @@ pub fn url_for_clients(url: &str) -> String {
     }
 }
 
+/// `url` of any scheme, or none, without its user name and password.
+pub fn without_userinfo(url: &str) -> String {
+    let start = url.find("://").map_or(0, |i| i + 3);
+    let (scheme, rest) = url.split_at(start);
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = rest[..end].rsplit('@').next().unwrap_or("");
+    format!("{scheme}{authority}{}", &rest[end..])
+}
+
 /// `text` with every `http(s)://` or `ws(s)://` URL in it passed through [`url_for_clients`],
 /// for error texts and log lines that may quote a URL (an error from a hub or a relay may name
 /// the URL it failed on).
@@ -158,15 +167,7 @@ pub fn strip_urls_in_text(text: &str) -> String {
 /// in it, query and fragment kept. For hub errors: they quote hub pages the user must open,
 /// such as `/link?code=...`, whose query carries no credential but is needed (FR-L18, #519).
 pub fn strip_userinfo_in_text(text: &str) -> String {
-    rewrite_urls_in_text(text, |url| match url.find("://") {
-        Some(i) => {
-            let (scheme, rest) = url.split_at(i + 3);
-            let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-            let authority = rest[..end].rsplit('@').next().unwrap_or("");
-            format!("{scheme}{authority}{}", &rest[end..])
-        }
-        None => url.to_string(),
-    })
+    rewrite_urls_in_text(text, without_userinfo)
 }
 
 fn rewrite_urls_in_text(text: &str, clean: impl Fn(&str) -> String) -> String {

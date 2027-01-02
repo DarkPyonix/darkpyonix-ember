@@ -19,6 +19,8 @@
 //! [`super::editor_debug_hover`].
 
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use compose_rust::PointerKind;
 use compose_rust::code::{CodePointer, CodeRect, Decoration, Decorations, GutterDecoration, GutterDecorations};
@@ -42,7 +44,7 @@ use super::editor_settings::{KeyResolution, resolve_key};
 use super::editor_workbench::{Shared, page::icon_tone};
 use super::keymap::{Action, Keymap, Os};
 use super::workspace_trust::{Restricted, view::blocked};
-use crate::app::editor_host::HostCommand;
+use crate::app::editor_host::{BreakpointLine, HostCommand, source_line};
 
 /// What the breakpoint editor edits.
 #[derive(Debug, Clone, PartialEq)]
@@ -84,7 +86,7 @@ impl Field {
 #[derive(Debug, Clone, PartialEq)]
 struct TriggerChoice {
     id: String,
-    path: String,
+    uri: UriComponents,
     line: u32,
 }
 
@@ -94,15 +96,45 @@ impl TriggerChoice {
         breakpoints
             .iter()
             .filter(|b| b.log_message.is_none() && Some(b.id.as_str()) != own)
-            .map(|b| Self { id: b.id.clone(), path: b.uri.path.clone(), line: b.adapter_line.unwrap_or(b.line) })
+            .map(|b| Self { id: b.id.clone(), uri: b.uri.clone(), line: b.adapter_line.unwrap_or(b.line) })
             .collect()
     }
 
     /// Its file, from the folder on when it is inside it, and its line.
     fn label(&self, folder: &str) -> String {
-        let inside = self.path.strip_prefix(folder.trim_end_matches('/')).and_then(|rest| rest.strip_prefix('/'));
-        format!("{}:{}", inside.unwrap_or(&self.path), self.line)
+        let inside = self.uri.path.strip_prefix(folder.trim_end_matches('/')).and_then(|rest| rest.strip_prefix('/'));
+        format!("{}:{}", inside.unwrap_or(&self.uri.path), self.line)
     }
+
+    /// The text of its line, or what stands there while there is none (`buildBreakpointOptions`).
+    fn source(&self, lines: &HashMap<String, Option<String>>) -> String {
+        match lines.get(&self.id) {
+            Some(Some(text)) => text.clone(),
+            Some(None) => "소스를 읽지 못했습니다".to_owned(),
+            None => "불러오는 중...".to_owned(),
+        }
+    }
+}
+
+/// The lines of `triggers` that have no text in `open`.
+fn lines_to_read(triggers: &[TriggerChoice], open: &HashMap<String, Option<String>>) -> Vec<BreakpointLine> {
+    triggers
+        .iter()
+        .filter(|t| !open.contains_key(&t.id))
+        .map(|t| BreakpointLine { id: t.id.clone(), uri: t.uri.clone(), line: t.line })
+        .collect()
+}
+
+/// What is known of the lines `asked`: their text in `read`, by breakpoint and line, and `None` for
+/// the others while there is no connection to read them over. One that is left out is being read.
+fn read_lines(asked: &[BreakpointLine], read: &HashMap<(String, u32), Option<String>>, connected: bool) -> HashMap<String, Option<String>> {
+    asked
+        .iter()
+        .filter_map(|a| {
+            let text = read.get(&(a.id.clone(), a.line)).cloned();
+            text.or_else(|| (!connected).then_some(None)).map(|text| (a.id.clone(), text))
+        })
+        .collect()
 }
 
 /// The values the breakpoint editor opens with.
@@ -950,8 +982,25 @@ fn RunPicker(
 /// The editor of one breakpoint (Code-OSS `breakpointWidget.ts`): its condition, hit count and log
 /// message, or the breakpoint it waits for. It is open from the moment it shows: it shows only when
 /// asked for (FR-L31.42, #1158).
+///
+/// `lines` is the text of the lines it can wait for, by breakpoint. Each of `to_read` is given to
+/// `read` once while the editor is open, also one that joins the list later.
 #[component]
-fn BreakpointEditor(breakpoint: BreakpointDraft, folder: String, style: String, send: EventHandler<DebugRequest>, close: EventHandler<()>) -> Element {
+fn BreakpointEditor(
+    breakpoint: BreakpointDraft,
+    folder: String,
+    style: String,
+    lines: HashMap<String, Option<String>>,
+    to_read: Vec<BreakpointLine>,
+    read: EventHandler<Vec<BreakpointLine>>,
+    send: EventHandler<DebugRequest>,
+    close: EventHandler<()>,
+) -> Element {
+    let asked = use_hook(|| Rc::new(RefCell::new(HashSet::new())));
+    let new: Vec<BreakpointLine> = to_read.into_iter().filter(|l| asked.borrow_mut().insert((l.id.clone(), l.line))).collect();
+    if !new.is_empty() {
+        read.call(new);
+    }
     let field = |text: &Option<String>| {
         let text = text.clone().unwrap_or_default();
         use_hook(|| Signal::new(text))
@@ -963,8 +1012,8 @@ fn BreakpointEditor(breakpoint: BreakpointDraft, folder: String, style: String, 
     let mut trigger = use_hook(|| Signal::new(initial_trigger));
     // One that was removed while the editor is open is no choice any more.
     let waits_for = trigger.read().clone().filter(|id| breakpoint.triggers.iter().any(|t| t.id == *id));
-    let choices: Vec<(Option<String>, String)> = std::iter::once((None, "없음".to_owned()))
-        .chain(breakpoint.triggers.iter().map(|t| (Some(t.id.clone()), t.label(&folder))))
+    let choices: Vec<(Option<String>, String, String)> = std::iter::once((None, "없음".to_owned(), String::new()))
+        .chain(breakpoint.triggers.iter().map(|t| (Some(t.id.clone()), t.label(&folder), t.source(&lines))))
         .collect();
     let line = breakpoint.line;
     let action = if breakpoint.id.is_some() { "편집" } else { "추가" };
@@ -987,15 +1036,20 @@ fn BreakpointEditor(breakpoint: BreakpointDraft, folder: String, style: String, 
                 input { id: "debug-breakpoint-log", class: "ed-dbg-input", autofocus: first == Field::Log, value: "{log}", oninput: move |e| log.set(e.value()) }
             }
             label { "기다릴 중단점" }
-            for (i, (id, label)) in choices.into_iter().enumerate() {
+            for (i, (id, label, source)) in choices.into_iter().enumerate() {
                 {
                     let on = id == waits_for;
                     rsx! {
-                        button { key: "{i}", id: "debug-breakpoint-trigger-{i}", r#type: "button", class: "ed-pj", role: "radio", "aria-checked": "{on}",
+                        button { key: "{i}", id: "debug-breakpoint-trigger-{i}", r#type: "button", class: "ed-pj ed-bp-choice", role: "radio", "aria-checked": "{on}",
                             autofocus: on && first == Field::Trigger,
                             onclick: move |_| trigger.set(id.clone()),
                             span { class: "ed-mchk", if on { {icon_tone("check", 14, "text")} } }
-                            span { class: "ellipsis", "{label}" }
+                            span { class: "ed-bp-from",
+                                span { class: "ellipsis", "{label}" }
+                                if !source.is_empty() {
+                                    span { id: "debug-breakpoint-source-{i}", class: "ellipsis muted", "{source}" }
+                                }
+                            }
                         }
                     }
                 }
@@ -1204,8 +1258,34 @@ pub(crate) fn breakpoint_editor(s: &Shared, path: &str) -> Element {
     let host = s.host.clone();
     let mut debug = s.debug;
     let (focus, path) = (s.pending_focus.clone(), path.to_owned());
+    // An open file gives its lines as they are in the window, unsaved ones too, as Code-OSS's
+    // text model does. The rest is read from the server.
+    let open: HashMap<String, Option<String>> = {
+        let bridge = s.bridge.borrow();
+        let line = |t: &TriggerChoice| bridge.document(&t.uri).map(|doc| (t.id.clone(), source_line(&doc.text, t.line)));
+        breakpoint.triggers.iter().filter_map(line).collect()
+    };
+    let mut to_read = lines_to_read(&breakpoint.triggers, &open);
+    let mut lines = open;
+    {
+        let state = host.state.lock().unwrap();
+        lines.extend(read_lines(&to_read, &state.breakpoint_lines, state.connected));
+        // Without a connection nothing answers. They are read once it is back.
+        if !state.connected {
+            to_read.clear();
+        }
+    }
+    let (reader, revision) = (s.host.clone(), s.revision);
     rsx! {
-        BreakpointEditor { key: "{id}", breakpoint, folder: s.folder.clone(), style,
+        BreakpointEditor { key: "{id}", breakpoint, folder: s.folder.clone(), style, lines, to_read,
+            read: move |asked: Vec<BreakpointLine>| {
+                let none = asked.iter().map(|a| ((a.id.clone(), a.line), None)).collect::<Vec<_>>();
+                if !reader.send(HostCommand::ReadBreakpointLines(asked)) {
+                    // The session has ended, so nothing will answer.
+                    reader.state.lock().unwrap().breakpoint_lines.extend(none);
+                    crate::app::editor_host::redraw(revision);
+                }
+            },
             send: move |request| { host.send(HostCommand::Debug(request)); },
             close: move |_| {
                 // The code editor has the keyboard again, as Code-OSS's widget gives it back.

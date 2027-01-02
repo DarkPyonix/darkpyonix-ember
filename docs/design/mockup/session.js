@@ -135,7 +135,7 @@ function msgHtml(m,i){
  if(m.k==="edit") return '<details open><summary class="cmd">'+I("code")+'<span class="mono">'+esc(m.file)+'</span><span class="pill green">+'+m.add+'</span><span class="pill red">-'+m.del+'</span>'+chev+'</summary><div class="out">'+m.diff.map(function(d){return '<span class="'+(d[0]==="+"?"add":"del")+'">'+esc(d)+'</span>'}).join("\n")+'</div></details>';
  if(m.k==="approval"){
   if(m.state!=="pending") return '<div class="cmd">'+I("shield")+'<span class="mono">'+esc(m.cmd)+'</span><span class="pill '+(m.state==="deny"?"red":"green")+'">'+(m.state==="deny"?"거부함":m.state==="always"?"항상 허용":"허용함")+'</span></div>';
-  return '<div class="approve"><div class="flex">'+I("shield")+'<b>'+cur.computer+'에서 명령을 실행할까요?</b><div class="spacer"></div><span class="pill orange">대기 중</span></div><div class="out" style="padding-left:0">'+esc(m.cmd)+'</div><div class="flex wrap"><button class="btn primary sm" data-approve="allow" data-i="'+i+'">한 번 허용</button><button class="btn sm" data-approve="always" data-i="'+i+'">이 프로젝트에서 항상 허용</button><button class="btn sm" style="color:var(--c-red)" data-approve="deny" data-i="'+i+'">거부</button></div></div>';
+  return '<div class="approve"><div class="flex">'+I("shield")+'<b>'+cur.computer+'에서 명령을 실행할까요?</b><div class="spacer"></div><span class="pill orange">대기 중</span></div><div class="out" style="padding-left:0">'+esc(m.cmd)+'</div><div class="flex wrap"><button class="btn primary sm" data-approve="allow" data-i="'+i+'">한 번 허용</button><button class="btn sm" data-approve="always" data-i="'+i+'">이 세션에서 항상 허용</button><button class="btn sm" style="color:var(--c-red)" data-approve="deny" data-i="'+i+'">거부</button></div></div>';
  }
  return "";
 }

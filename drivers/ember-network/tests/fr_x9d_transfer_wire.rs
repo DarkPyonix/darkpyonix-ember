@@ -1,7 +1,12 @@
 //! The transfer kinds of the work wire (SPEC `FR-X9d` criterion 4): every kind, input and answer
 //! round-trips through the codec, a transfer write alone takes file chunks and opens a bulk stream.
 
+use std::sync::{Arc, Mutex};
+
+use ember_network::transport::mem::MemNetwork;
 use ember_network::work::*;
+use ember_network::Network;
+use futures::future::BoxFuture;
 
 fn file() -> TransferFile {
     TransferFile { name: "photos/a b.png".into(), size: 1 << 33, sha256: Some("ab".repeat(32)) }
@@ -136,4 +141,59 @@ fn fr_x9d_only_a_transfer_write_takes_file_chunks() {
         assert_eq!(compression(&work, &kind).unwrap(), expected, "{}", work_name(&kind));
         assert!(work_name(&kind).starts_with("transfer_"));
     }
+}
+
+/// A receiver that answers a transfer write with its row and keeps the bytes it was sent.
+struct Receiver(Arc<Mutex<Vec<u8>>>);
+
+impl WorkHandler for Receiver {
+    fn handle(&self, work: Work, mut inputs: Inputs, mut outputs: Outputs) -> BoxFuture<'static, ()> {
+        let received = self.0.clone();
+        Box::pin(async move {
+            let answer = match work.kind {
+                Some(work::Kind::Describe(_)) => {
+                    output::Kind::Description(NodeDescription { versions: vec![VERSION.into()], ..Default::default() })
+                }
+                Some(work::Kind::TransferResumeOffset(_)) => output::Kind::TransferOffset(TransferOffset { offset: 0 }),
+                Some(work::Kind::TransferWrite(write)) => {
+                    let mut data = Vec::new();
+                    while (data.len() as u64) < write.size {
+                        let Some(Ok(Input { kind: Some(input::Kind::FileChunk(chunk)) })) = inputs.recv().await else {
+                            panic!("expected a file chunk");
+                        };
+                        data.extend(chunk.data);
+                    }
+                    *received.lock().unwrap() = data;
+                    output::Kind::TransferRow(row())
+                }
+                other => panic!("unexpected work {other:?}"),
+            };
+            let _ = outputs.send(&Output { kind: Some(answer) }).await;
+        })
+    }
+}
+
+#[tokio::test]
+async fn fr_x9g_a_file_transfer_opens_a_bulk_stream() {
+    let net = MemNetwork::new();
+    let (server, node) = (Network::in_memory(&net), Network::in_memory(&net));
+    node.gate().allow(server.peer_id());
+    let mut listener = node.listen(SERVICE).unwrap();
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let handler: Arc<dyn WorkHandler> = Arc::new(Receiver(received.clone()));
+    tokio::spawn(async move {
+        while let Some(connection) = listener.accept().await {
+            while let Ok(stream) = connection.accept_bi().await {
+                tokio::spawn(serve_stream(handler.clone(), stream));
+            }
+        }
+    });
+
+    let client = server.work(node.local_addr());
+    assert_eq!(client.transfer_resume_offset("tr-1", 0).await.unwrap(), 0);
+    assert_eq!(net.bulk_streams_opened(), 0, "a question about a transfer is interactive");
+    let data: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+    assert_eq!(client.transfer_write("tr-1", 0, 0, &data).await.unwrap(), row());
+    assert_eq!(net.bulk_streams_opened(), 1);
+    assert_eq!(*received.lock().unwrap(), data);
 }

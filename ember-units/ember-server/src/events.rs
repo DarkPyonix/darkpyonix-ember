@@ -32,13 +32,16 @@ pub enum AgentEvent {
     ToolResult { call_id: String, output: String, is_error: bool },
     /// The agent is waiting for a tool approval (FR-A5). `needs_person` is the agent's own mark
     /// that only a person may answer (Claude Code's `requires_user_interaction`); absent in rows
-    /// stored before it existed, and then false.
+    /// stored before it existed, and then false. `no_allow_once` says the agent offers "allow
+    /// always" and no way to allow this one use, so an allow-once answer is refused (FR-A5).
     ApprovalRequested {
         approval_id: String,
         tool: String,
         input: serde_json::Value,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         needs_person: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_allow_once: bool,
     },
     /// An approval was answered. `by_person` is true when a person sent the answer (the approvals
     /// API or a channel) and absent when Ember or the adapter resolved it (approve-all, `edits`
@@ -167,6 +170,10 @@ pub struct ApprovalPolicy {
 
 /// Shown when approve-everything leaves an agent's question for a person (FR-A5).
 pub const QUESTION_WAITS_NOTICE: &str = "질문에는 자동으로 답하지 않습니다. 직접 답해 주세요.";
+/// Why an allow-once answer is refused: the agent could only be allowed for good (FR-A5).
+pub const NO_ALLOW_ONCE: &str = "이 에이전트는 한 번만 허용을 지원하지 않습니다.";
+/// Shown when approve-everything leaves such a request for a person (FR-A5).
+pub const NO_ALLOW_ONCE_WAITS_NOTICE: &str = "이 에이전트는 한 번만 허용을 지원하지 않습니다. 직접 답해 주세요.";
 /// Recorded when approve-everything allows a plan by itself (FR-A5).
 pub const PLAN_AUTO_APPROVED_NOTICE: &str = "계획을 자동 승인했습니다.";
 
@@ -385,6 +392,7 @@ mod tests {
             tool: "Bash".into(),
             input: serde_json::json!({}),
             needs_person: false,
+            no_allow_once: false,
         });
         assert_eq!(s, SessionStatus::WaitingForApproval);
         let s = s.after(&AgentEvent::ToolCall {
@@ -464,6 +472,7 @@ mod tests {
                 tool: "Bash".into(),
                 input: serde_json::json!({"command": "ls"}),
                 needs_person: false,
+                no_allow_once: false,
             }
         );
         // False is not written, so a stored row looks as it always did.
@@ -473,6 +482,7 @@ mod tests {
             tool: "ExitPlanMode".into(),
             input: serde_json::json!({}),
             needs_person: true,
+            no_allow_once: false,
         };
         let back: AgentEvent = serde_json::from_str(&serde_json::to_string(&flagged).unwrap()).unwrap();
         assert_eq!(back, flagged);

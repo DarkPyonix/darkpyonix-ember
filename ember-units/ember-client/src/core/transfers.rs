@@ -13,7 +13,7 @@
 //! The server's own text is English and may echo a file name, so it is never shown.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -210,7 +210,7 @@ pub enum TransferError {
     NotAFile(String),
     /// The local file could not be read.
     Read(String),
-    /// The local file changed size after it was offered.
+    /// The local file's size or modification time is not what it was when it was offered (FR-X9d).
     Changed(String),
     /// The offer is above the receiver's limit (`FR-F10`); nothing moved.
     TooLarge,
@@ -242,7 +242,7 @@ impl TransferError {
             TransferError::NotAFile(name) => format!("{name}은(는) 보낼 수 있는 파일이 아닙니다."),
             TransferError::Read(name) => format!("{name}을(를) 읽지 못했습니다."),
             TransferError::Changed(name) => {
-                format!("{name}이(가) 전송 중에 바뀌어서 전송을 멈췄습니다. 다시 보내야 합니다.")
+                format!("{name}이(가) 보내기 시작한 뒤에 바뀌어서 전송을 멈췄습니다. 처음부터 다시 보내 주세요.")
             }
             TransferError::TooLarge => "받는 쪽의 크기 제한을 넘어서 보낼 수 없습니다.".into(),
             TransferError::ReceiveOff => "받는 쪽이 파일 받기를 꺼 두었습니다.".into(),
@@ -383,6 +383,22 @@ fn is_connection(e: &ApiError) -> bool {
 pub struct LocalFile {
     pub path: PathBuf,
     pub declared: DeclaredFile,
+    /// The file's modification time when its hash was taken; `None` when the file system keeps
+    /// none, and then only the size tells a change.
+    pub modified: Option<SystemTime>,
+}
+
+/// Refuses a source that is not the one `file` was prepared from (FR-X9d): another size or
+/// another modification time. The hash in the offer covers the bytes that were there then, so a
+/// file that only grew would otherwise arrive cut off and still pass it.
+async fn unchanged(source: &tokio::fs::File, file: &LocalFile) -> Result<(), TransferError> {
+    let name = &file.declared.name;
+    let meta = source.metadata().await.map_err(|_| TransferError::Read(name.clone()))?;
+    if meta.len() == file.declared.size && meta.modified().ok() == file.modified {
+        Ok(())
+    } else {
+        Err(TransferError::Changed(name.clone()))
+    }
 }
 
 /// Lowercase hex.
@@ -420,6 +436,8 @@ pub async fn prepare(paths: &[PathBuf]) -> Result<Vec<LocalFile>, TransferError>
             return Err(TransferError::NotAFile(name));
         }
         let mut file = tokio::fs::File::open(path).await.map_err(|_| TransferError::Read(name.clone()))?;
+        // Before the first byte is read, so a write while the hash is taken shows as a change.
+        let modified = file.metadata().await.map_err(|_| TransferError::Read(name.clone()))?.modified().ok();
         let mut hasher = Sha256::new();
         let mut buf = vec![0u8; 64 * 1024];
         let mut size: u64 = 0;
@@ -432,10 +450,13 @@ pub async fn prepare(paths: &[PathBuf]) -> Result<Vec<LocalFile>, TransferError>
             size += n as u64;
         }
         let digest = hasher.finalize();
-        out.push(LocalFile {
+        let prepared = LocalFile {
             path: path.clone(),
             declared: DeclaredFile { name, size, sha256: Some(hex(digest.as_slice())) },
-        });
+            modified,
+        };
+        unchanged(&file, &prepared).await?;
+        out.push(prepared);
     }
     Ok(out)
 }
@@ -449,16 +470,15 @@ pub fn total_bytes(files: &[LocalFile]) -> u64 {
 // Offer and upload
 // ---------------------------------------------------------------------------------------------
 
-/// Offers `files` to the receiver as device `from`. `peer_id` is this device's transport peer id
-/// when it has one; the receiver then requires it to be registered (`FR-F9`). A refusal (too
+/// Offers `files` to the receiver under the name `from`. Which device sends is the connection's
+/// (`FR-F9`), so nothing here names it. A refusal (too
 /// large, receiving off, not registered) comes back here, before any byte moves (`FR-F10`).
 pub async fn offer(
     api: &Api,
     from: &str,
-    peer_id: Option<&str>,
     files: &[LocalFile],
 ) -> Result<OfferCreated, TransferError> {
-    offer_to(api, &TransferTarget::Server, from, peer_id, files).await
+    offer_to(api, &TransferTarget::Server, from, files).await
 }
 
 /// [`offer`] to `target` (`FR-F14`).
@@ -466,14 +486,13 @@ pub async fn offer_to(
     api: &Api,
     target: &TransferTarget,
     from: &str,
-    peer_id: Option<&str>,
     files: &[LocalFile],
 ) -> Result<OfferCreated, TransferError> {
     if files.is_empty() {
         return Err(TransferError::NoFiles);
     }
     let declared: Vec<DeclaredFile> = files.iter().map(|f| f.declared.clone()).collect();
-    api.offer_transfer_at(target, from, peer_id, &declared).await.map_err(|e| TransferError::from_api(&e))
+    api.offer_transfer_at(target, from, &declared).await.map_err(|e| TransferError::from_api(&e))
 }
 
 /// How [`upload`] paces itself.
@@ -659,6 +678,8 @@ impl Uploader<'_> {
             tokio::fs::File::open(&file.path).await.map_err(|_| TransferError::Read(name.clone()))?;
         let mut buf = vec![0u8; self.opts.chunk_bytes.max(1)];
         loop {
+            // At the start and at every resume, before any byte of this round.
+            unchanged(&source, file).await?;
             let mut offset = match self.api.transfer_resume_offset_at(self.target, self.id, index).await {
                 Ok(o) => o,
                 Err(e) => match self.recover(e).await? {
@@ -705,6 +726,8 @@ impl Uploader<'_> {
                 }
             }
             if offset >= size {
+                // A change while the last bytes were read must not count as complete.
+                unchanged(&source, file).await?;
                 return Ok(None);
             }
         }

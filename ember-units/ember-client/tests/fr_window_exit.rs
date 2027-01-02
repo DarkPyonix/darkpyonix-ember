@@ -41,6 +41,11 @@ const P8_RUNNING: &str = "fr_p8_windows_child_runs_until_it_is_killed";
 /// A program that app started, which stays when the app is killed.
 const P8_OUTLIVES: &str = "fr_p8_windows_child_outlives_its_app";
 
+/// Draws 메인 서버 설정 and prints whether each 연결 can be pressed.
+const L44_4_SHEET: &str = "fr_l44_4_child_draws_the_setup_sheet";
+/// Starts the app on what is saved, up to its window.
+const L44_4_START: &str = "fr_l44_4_child_starts_on_the_saved_choice";
+
 type Case = (&'static str, fn());
 
 const CASES: &[Case] = &[
@@ -51,6 +56,8 @@ const CASES: &[Case] = &[
     ("fr_p8_windows_a_window_ends_with_the_app_once_its_text_is_kept", fr_p8_windows_a_window_ends_with_the_app_once_its_text_is_kept),
     ("fr_p8_windows_a_question_is_gone_once_it_is_answered", fr_p8_windows_a_question_is_gone_once_it_is_answered),
     ("fr_p8_windows_a_killed_app_is_finished_at_once", fr_p8_windows_a_killed_app_is_finished_at_once),
+    ("fr_l44_4_connect_is_disabled_while_the_environment_names_the_server", fr_l44_4_connect_is_disabled_while_the_environment_names_the_server),
+    ("fr_l44_4_a_saved_local_choice_starts_with_no_demo_source", fr_l44_4_a_saved_local_choice_starts_with_no_demo_source),
 ];
 
 fn main() {
@@ -63,6 +70,8 @@ fn main() {
             P8_ANSWER => fr_p8_windows_child_answers_the_question(dir),
             P8_RUNNING => fr_p8_windows_child_runs_until_it_is_killed(dir),
             P8_OUTLIVES => fr_p8_windows_child_outlives_its_app(dir),
+            L44_4_SHEET => fr_l44_4_child_draws_the_setup_sheet(dir),
+            L44_4_START => fr_l44_4_child_starts_on_the_saved_choice(dir),
             other => panic!("no child half named {other}"),
         }
         unreachable!("a child half ends its process");
@@ -87,6 +96,85 @@ fn run_child(child: &str, dir: &Path) -> (std::process::ExitStatus, String) {
         .output()
         .unwrap();
     (out.status, String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+/// As [`run_child`], with `vars` as the only app settings in its environment.
+fn run_child_with(child: &str, dir: &Path, vars: &[(&str, &str)]) -> String {
+    let mut cmd = ember_platform::test_support::ember_program(std::env::current_exe().unwrap());
+    for (name, _) in std::env::vars_os() {
+        // `ember_program` set this one.
+        if name.to_string_lossy().starts_with("EMBER_") && name != "EMBER_KEYSTORE" {
+            cmd.env_remove(name);
+        }
+    }
+    let out = cmd.env(CHILD, child).env(CHILD_DIR, dir).env("EMBER_DATA_DIR", dir).envs(vars.iter().copied()).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "{child} with {vars:?} ended with {:?}\n{stderr}", out.status);
+    stderr
+}
+
+/// FR-L44.4: with `EMBER_SERVER_PEER` or `EMBER_SERVER_URL` set, no 연결 of 메인 서버 설정 can be
+/// pressed and the sheet says why.
+fn fr_l44_4_connect_is_disabled_while_the_environment_names_the_server() {
+    let sheet = |vars: &[(&str, &str)]| run_child_with(L44_4_SHEET, scratch_dir().path(), vars);
+    // This computer's server, which answered, and the typed address.
+    let free = sheet(&[]);
+    assert!(free.contains("connect [true, true] fixed false"), "{free}");
+    for name in ["EMBER_SERVER_PEER", "EMBER_SERVER_URL"] {
+        let fixed = sheet(&[(name, "http://127.0.0.1:9")]);
+        assert!(fixed.contains("connect [false, false] fixed true"), "{name}: {fixed}");
+    }
+}
+
+fn fr_l44_4_child_draws_the_setup_sheet(data: PathBuf) {
+    let s = install(data);
+    s.ui.local_server.set(app::account::LocalServer::Running);
+    let mut host = compose_rust::Host::new(|| Box::new(compose_rust::Recomposer::new(app::ui::cr::account::SetupContent)));
+    let batch = decode_batch(host.rebuild().expect("rebuild")).expect("decode");
+    let named = |text: &str| -> Vec<u32> {
+        batch
+            .iter()
+            .filter_map(|m| match m {
+                Mutation::SetProp { node_id, property: PropertyKind::Text, value: PropertyValue::String(s) } if *s == text => Some(*node_id),
+                _ => None,
+            })
+            .collect()
+    };
+    let enabled: Vec<bool> = named(app::account::CONNECT)
+        .into_iter()
+        .filter_map(|button| {
+            batch.iter().find_map(|m| match m {
+                Mutation::SetProp { node_id, property: PropertyKind::Enabled, value: PropertyValue::Bool(on) } if *node_id == button => Some(*on),
+                _ => None,
+            })
+        })
+        .collect();
+    eprintln!("connect {enabled:?} fixed {}", !named(app::account::ENV_FIXED).is_empty());
+    std::process::exit(0);
+}
+
+/// FR-L44.4: the start after 연결 of this computer's server has no demo source; without a choice it
+/// has one.
+fn fr_l44_4_a_saved_local_choice_starts_with_no_demo_source() {
+    let dir = scratch_dir();
+    let none = run_child_with(L44_4_START, dir.path(), &[]);
+    assert!(none.contains("demo true"), "{none}");
+    let mut prefs = app::prefs::Prefs::default();
+    app::account::Choice::Local.apply(&mut prefs);
+    app::prefs::save(&dir.path().join("prefs.json"), &prefs).unwrap();
+    let local = run_child_with(L44_4_START, dir.path(), &[]);
+    assert!(local.contains(&format!("demo false at {}", app::config::DEFAULT_SERVER_URL)), "{local}");
+}
+
+/// The app's own start, as a process beside the shell: it reads the prefs and builds the client,
+/// and opens no push connection, so nothing is asked of a server on this computer.
+fn fr_l44_4_child_starts_on_the_saved_choice(_data: PathBuf) {
+    if let Err(problem) = app::prepare_as(app::config::AppPlatform::Desktop, true) {
+        panic!("no device key: {}", problem.detail);
+    }
+    let s = app::services::services();
+    eprintln!("demo {} at {}", s.demo.is_some(), s.config.server_url);
+    std::process::exit(0);
 }
 
 fn scratch_dir() -> tempfile::TempDir {

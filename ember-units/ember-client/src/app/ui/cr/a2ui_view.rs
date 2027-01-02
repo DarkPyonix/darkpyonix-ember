@@ -832,12 +832,14 @@ fn draw(ctx: &Ctx, id: &str, base: Option<&str>) {
             { use ::compose_rust::ui::Box; Box!(on_click = Some(move || open.set(true)), {
                 draw(&inner, &trigger, base);
             }) };
-            let inner2 = inner.clone();
-            { use ::compose_rust::ui::Dialog; Dialog!(open.get(), move || open.set(false), content = || {
-                { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().padding(SP[4]), {
-                    draw(&inner2, &body, base);
+            // NFR-L6: a closed dialog is not built.
+            if open.get() {
+                { use ::compose_rust::ui::Dialog; Dialog!(true, move || open.set(false), content = || {
+                    { use ::compose_rust::ui::Column; Column!(spacing = SP[2], modifier = Modifier::new().padding(SP[4]), {
+                        draw(&inner, &body, base);
+                    }) };
                 }) };
-            }) };
+            }
         }
         ComponentKind::Divider => {
             let vertical = c.prop("axis").and_then(Value::as_str) == Some("vertical");

@@ -2273,13 +2273,14 @@ fn env_row_icon(key: &str) -> &'static str {
 
 /// The right panel of the single view (environment, 도구 접근, context, outputs, changes).
 /// `tools_open` is the conversation's 도구 접근 sheet, opened by the card's 설정.
-pub fn InfoPanel(session: &str, tools_open: MutableState<bool>) {
+/// `collapsed` holds the cards the user folded, by their place in [`InfoCard::ALL`]. The view keeps
+/// it, so a card stays folded when the panel or the phone's sheet closes and opens again (NFR-L6).
+pub fn InfoPanel(session: &str, tools_open: MutableState<bool>, collapsed: MutableState<HashSet<usize>>) {
     let ui = shared_ui().clone();
     let p = ember_theme().palette;
     let sid = session.to_string();
     let computer = remember_with_key(sid.clone(), || mutable_state_of(None::<String>));
     let branch = remember_with_key(sid.clone(), || mutable_state_of(SessionBranch::Loading));
-    let collapsed = remember_with_key(sid.clone(), || mutable_state_of(HashSet::<usize>::new()));
     let is_demo = services().demo.is_some();
     let context = remember_with_key(sid.clone(), || mutable_state_of(ContextCard::Loading));
     let outputs = remember_with_key(sid.clone(), || mutable_state_of(OutputsCard::Loading));
@@ -2606,6 +2607,8 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
     let p = ember_theme().palette;
     let sid = session.to_string();
     let env_info = crate::app::capture::env("EMBER_CR_SESSION_INFO");
+    // The info panel's folded cards, kept while the panel or the sheet is closed (NFR-L6).
+    let folded = remember_with_key(format!("{sid}:folded"), || mutable_state_of(HashSet::<usize>::new()));
     let info_open = remember_with_key(sid.clone(), || {
         mutable_state_of(env_info.as_deref() == Some("1"))
     });
@@ -2742,7 +2745,7 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
                                 .fill_max_height()
                                 .background(paint(p.line))) };
                         { use ::compose_rust::ui::Column; Column!(modifier = Modifier::new().width(INFO_PANEL_W).fill_max_height(), content = move || {
-                                InfoPanel(&sid_p, tools_p);
+                                InfoPanel(&sid_p, tools_p, folded);
                             }) };
                     }
                 }) };
@@ -2756,7 +2759,7 @@ pub fn SingleView(session: &str, focus: Option<String>, on_back: impl Fn() + Clo
                     None,
                     move || {
                         { use ::compose_rust::ui::Box; Box!(modifier = Modifier::new().fill_max_width().height(PANE_H), content = move || {
-                                InfoPanel(&sid_sh, tools_sh);
+                                InfoPanel(&sid_sh, tools_sh, folded);
                             }) };
                     },
                 );

@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-use compose_rust::runtime::{mutable_state_of, remember, MutableState};
+use compose_rust::runtime::{mutable_state_of, MutableState};
 use compose_rust::ui::Modifier;
 use compose_rust::TypeRole;
 
@@ -43,18 +43,34 @@ enum Step {
     Servers(Vec<MainServer>),
 }
 
+/// What the section keeps while its sheet is closed (NFR-L6): a registration that waits for its
+/// approval goes on, and the next opening shows where it is.
+#[derive(Clone, Copy)]
+pub struct HubPairingState {
+    reg: MutableState<Option<Registration>>,
+    step: MutableState<Step>,
+    error: MutableState<Option<&'static str>>,
+}
+
+impl HubPairingState {
+    /// Called inside `remember`, by what stays on screen while the sheet is closed.
+    pub fn fresh() -> Self {
+        let data_dir = try_services().and_then(|s| s.config.data_dir.clone());
+        Self {
+            reg: mutable_state_of(data_dir.as_deref().and_then(hub_pairing::load)),
+            step: mutable_state_of(Step::Idle),
+            error: mutable_state_of(None),
+        }
+    }
+}
+
 /// Drawn by 메인 서버 설정 between this computer's server and the hand-typed fields. `enabled`
 /// is false when the environment names the server for this run (FR-L44.4).
-pub fn HubPairingSection(enabled: bool) {
+pub fn HubPairingSection(enabled: bool, state: HubPairingState) {
     let p = ember_theme().palette;
     let data_dir: Option<PathBuf> = try_services().and_then(|s| s.config.data_dir.clone());
     let live = enabled;
-    let reg = {
-        let d = data_dir.clone();
-        remember(move || mutable_state_of(d.as_deref().and_then(hub_pairing::load)))
-    };
-    let step = remember(|| mutable_state_of(Step::Idle));
-    let error = remember(|| mutable_state_of(None::<&'static str>));
+    let HubPairingState { reg, step, error } = state;
 
     InsetPanel(true, || {
         { use ::compose_rust::ui::Column; Column!(spacing = SP[1], modifier = Modifier::new().fill_max_width(), {
